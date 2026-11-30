@@ -1,0 +1,6 @@
+{
+  "name": "Varnan Studio",
+  "description": "Documentary motion-graphics and vector whiteboard explainer video studio for Study and Political creators.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
