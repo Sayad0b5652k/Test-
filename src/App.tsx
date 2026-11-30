@@ -18,9 +18,18 @@ import { SceneInspector } from './components/SceneInspector';
 import { TeleprompterStudio } from './components/TeleprompterStudio';
 import { ExportAndPolicyKit } from './components/ExportAndPolicyKit';
 import {
+  base64ToBlob,
   decodeBase64Audio,
+  decodeBlobAudio,
+  isAiVoiceOutdated,
   processVoiceBuffer,
 } from './audio/voiceStudio';
+import {
+  deleteSceneAudio,
+  loadProjectAudio,
+  pruneAudioExcept,
+  saveSceneAudio,
+} from './audio/audioStore';
 
 type StudioTab = 'create' | 'studio' | 'teleprompter' | 'export';
 
@@ -69,6 +78,10 @@ export default function App() {
   } | null>(null);
   const [isExpanding, setIsExpanding] = useState(false);
   const [autoPhotosBusy, setAutoPhotosBusy] = useState(false);
+  // bumped when a project/sample is (re)loaded so saved voices are restored even if the project id is unchanged
+  const [audioReloadTick, setAudioReloadTick] = useState(0);
+  // result of "+4 AI Chapters" / "Auto Photos", shown inside the scene list so failures are never silent
+  const [inspectorNotice, setInspectorNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
 
   // Auto-save active project storyboard locally
   useEffect(() => {
@@ -88,6 +101,52 @@ export default function App() {
     }
   }, [project]);
 
+  // Restore saved voices (IndexedDB) for the active project after a reload or project switch
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const stored = await loadProjectAudio(project.id);
+      if (cancelled) return;
+      const validSceneIds = new Set(project.scenes.map((s) => s.id));
+      const restored: Record<string, SceneAudioAsset> = {};
+      for (const rec of stored) {
+        if (!validSceneIds.has(rec.sceneId)) continue;
+        try {
+          const rawBuf = await decodeBlobAudio(rec.blob);
+          const enhancedBuf = await processVoiceBuffer(rawBuf, {
+            enhanceEnabled: settings.voiceEnhanceEnabled,
+            trimSilence: settings.trimSilence,
+            pace: settings.speechPace,
+          });
+          restored[rec.sceneId] = {
+            sceneId: rec.sceneId,
+            source: rec.source,
+            rawBuffer: rawBuf,
+            enhancedBuffer: enhancedBuf,
+            durationSec: enhancedBuf.duration,
+            voiceName: rec.voiceName,
+            enhancedApplied: settings.voiceEnhanceEnabled,
+            sourceBlob: rec.blob,
+            narrationAtGeneration: rec.narrationAtGeneration,
+          };
+        } catch {
+          // a damaged saved clip is skipped; the user can regenerate it
+        }
+        if (cancelled) return;
+      }
+      if (Object.keys(restored).length > 0) {
+        // anything created while we were loading wins over the restored copy
+        setAudioAssets((prev) => ({ ...restored, ...prev }));
+      }
+      pruneAudioExcept(project.id);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // run when the project changes (or is reloaded from a sample), not on every scene edit
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id, audioReloadTick]);
+
   // Keep selectedSceneIndex within bounds
   useEffect(() => {
     if (selectedSceneIndex >= project.scenes.length) {
@@ -98,6 +157,7 @@ export default function App() {
   const handleProjectCreated = (newProject: StoryboardProject) => {
     setProject(newProject);
     setAudioAssets({});
+    setAudioReloadTick((t) => t + 1);
     setSelectedSceneIndex(0);
     setActiveTab('studio');
   };
@@ -106,6 +166,7 @@ export default function App() {
     const sample = kind === 'political' ? SAMPLE_POLITICAL_PROJECT : SAMPLE_STUDY_PROJECT;
     setProject({ ...sample, createdAt: new Date().toISOString() });
     setAudioAssets({});
+    setAudioReloadTick((t) => t + 1);
     setSelectedSceneIndex(0);
     setActiveTab('studio');
   };
@@ -155,10 +216,12 @@ export default function App() {
       delete next[sceneId];
       return next;
     });
+    deleteSceneAudio(project.id, sceneId);
   };
 
   const handleExpandChapters = async () => {
     setIsExpanding(true);
+    setInspectorNotice(null);
     try {
       const res = await fetch('/api/storyboard/expand', {
         method: 'POST',
@@ -178,9 +241,16 @@ export default function App() {
           ...prev,
           scenes: [...prev.scenes, ...data.scenes],
         }));
+        setInspectorNotice({ kind: 'info', text: `Added ${data.scenes.length} new chapters at the end.` });
+      } else {
+        setInspectorNotice({ kind: 'error', text: 'AI returned no new chapters. Please try again.' });
       }
     } catch (err) {
       console.error(err);
+      setInspectorNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Could not add AI chapters.',
+      });
     } finally {
       setIsExpanding(false);
     }
@@ -188,8 +258,15 @@ export default function App() {
 
   const handleAutoFetchAllPhotos = async () => {
     setAutoPhotosBusy(true);
+    setInspectorNotice(null);
     try {
       const targets = project.scenes.filter((s) => !s.imageDataUrl);
+      if (targets.length === 0) {
+        setInspectorNotice({ kind: 'info', text: 'Every scene already has a photo.' });
+        return;
+      }
+      let added = 0;
+      let firstError = '';
       for (const sc of targets) {
         const query = sc.visualData.imageQuery || sc.chapterTitle;
         if (!query || query.trim().length < 2) continue;
@@ -199,17 +276,29 @@ export default function App() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ query }),
           });
-          if (!res.ok) continue;
-          const data = await res.json();
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            if (!firstError) firstError = data.error || `Photo search failed (${res.status}).`;
+            continue;
+          }
           if (data.dataUrl) {
             handleUpdateScene(sc.id, {
               imageDataUrl: data.dataUrl,
               imageCredit: data.credit || 'Photo: Wikipedia / Wikimedia',
             });
+            added += 1;
           }
-        } catch {
-          // continue fetching remaining scenes
+        } catch (err) {
+          if (!firstError) firstError = err instanceof Error ? err.message : 'Network error.';
         }
+      }
+      if (added === targets.length) {
+        setInspectorNotice({ kind: 'info', text: `Added photos to all ${added} scenes.` });
+      } else {
+        setInspectorNotice({
+          kind: added > 0 ? 'info' : 'error',
+          text: `Added ${added} of ${targets.length} photos.${firstError ? ` ${firstError}` : ''}`,
+        });
       }
     } finally {
       setAutoPhotosBusy(false);
@@ -239,33 +328,38 @@ export default function App() {
         throw new Error(data.error || 'Voice generation failed.');
       }
 
-      const rawBuf = await decodeBase64Audio(data.audioBase64, data.mimeType || 'audio/mpeg');
+      const mimeType = data.mimeType || 'audio/mpeg';
+      const rawBuf = await decodeBase64Audio(data.audioBase64, mimeType);
       const enhancedBuf = await processVoiceBuffer(rawBuf, {
         enhanceEnabled: settings.voiceEnhanceEnabled,
         trimSilence: settings.trimSilence,
         pace: settings.speechPace,
       });
 
-      setAudioAssets((prev) => ({
-        ...prev,
-        [scene.id]: {
-          sceneId: scene.id,
-          source: 'ai_tts',
-          rawBuffer: rawBuf,
-          enhancedBuffer: enhancedBuf,
-          durationSec: enhancedBuf.duration,
-          voiceName: (data.voiceName as TtsVoiceName) || selectedTtsVoice,
-          enhancedApplied: settings.voiceEnhanceEnabled,
-        },
-      }));
+      const asset: SceneAudioAsset = {
+        sceneId: scene.id,
+        source: 'ai_tts',
+        rawBuffer: rawBuf,
+        enhancedBuffer: enhancedBuf,
+        durationSec: enhancedBuf.duration,
+        voiceName: (data.voiceName as TtsVoiceName) || selectedTtsVoice,
+        enhancedApplied: settings.voiceEnhanceEnabled,
+        sourceBlob: base64ToBlob(data.audioBase64, mimeType),
+        narrationAtGeneration: scene.narration,
+      };
+      setAudioAssets((prev) => ({ ...prev, [scene.id]: asset }));
+      saveSceneAudio(project.id, asset);
     } finally {
       setTtsBusySceneId(null);
     }
   };
 
   const handleGenerateAllTts = async () => {
-    const missingScenes = project.scenes.filter((s) => !audioAssets[s.id]);
-    const targets = missingScenes.length > 0 ? missingScenes : project.scenes;
+    // voice for scenes that have none yet, plus AI voices whose narration text has changed since
+    const needsVoice = project.scenes.filter(
+      (s) => !audioAssets[s.id] || isAiVoiceOutdated(s.narration, audioAssets[s.id])
+    );
+    const targets = needsVoice.length > 0 ? needsVoice : project.scenes;
     const total = targets.length;
     const isFreeUnlimited = selectedTtsVoice.endsWith('Neural');
     setTtsBatchProgress({ current: 0, total });
@@ -284,6 +378,7 @@ export default function App() {
 
   const handleSaveAudioAsset = (sceneId: string, asset: SceneAudioAsset) => {
     setAudioAssets((prev) => ({ ...prev, [sceneId]: asset }));
+    saveSceneAudio(project.id, asset);
   };
 
   const handleReprocessAllVoices = async (nextSettings: StudioAudioSettings) => {
@@ -463,6 +558,7 @@ export default function App() {
                   onDeleteScene={handleDeleteScene}
                   onExpandChapters={handleExpandChapters}
                   isExpanding={isExpanding}
+                  notice={inspectorNotice}
                   onAutoFetchAllPhotos={handleAutoFetchAllPhotos}
                   autoPhotosBusy={autoPhotosBusy}
                   audioAssets={audioAssets}

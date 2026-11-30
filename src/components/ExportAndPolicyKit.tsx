@@ -22,6 +22,7 @@ import {
   isLikelyMobileDevice,
   supportsWebCodecsMp4,
 } from '../engine/videoExporter';
+import { isAiVoiceOutdated } from '../audio/voiceStudio';
 
 interface ExportAndPolicyKitProps {
   project: StoryboardProject;
@@ -87,6 +88,11 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
       const a = audioAssets[s.id];
       return acc + (a && a.durationSec > 0.4 ? a.durationSec + 0.45 : s.durationSec);
     }, 0);
+
+  const outdatedVoiceScenes = project.scenes
+    .slice(activeRange.startIdx, activeRange.endIdx + 1)
+    .map((s, i) => ({ scene: s, number: activeRange.startIdx + i + 1 }))
+    .filter(({ scene }) => isAiVoiceOutdated(scene.narration, audioAssets[scene.id]));
 
   const handleStartExport = async () => {
     setExportError(null);
@@ -392,6 +398,18 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
               </button>
             )}
           </div>
+
+          {outdatedVoiceScenes.length > 0 && !progress && (
+            <p
+              role="status"
+              className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium leading-relaxed text-amber-800"
+            >
+              AI voice is outdated for scene{outdatedVoiceScenes.length > 1 ? 's' : ''}{' '}
+              {outdatedVoiceScenes.map((o) => o.number).join(', ')}: the narration text changed after the
+              voice was made. Rendering now will use the old voice. Open Studio and tap “Update Voice” first
+              if you want them to match.
+            </p>
+          )}
 
           {progress && (
             <div className="mt-4 rounded-lg border border-zinc-200 bg-white p-4">

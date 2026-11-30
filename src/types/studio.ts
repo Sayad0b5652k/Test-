@@ -149,6 +149,10 @@ export interface SceneAudioAsset {
   durationSec: number;
   voiceName?: TtsVoiceName;
   enhancedApplied: boolean;
+  /** Original encoded audio (mp3/wav/webm). Kept so the voice can be saved and restored after a page reload. */
+  sourceBlob?: Blob;
+  /** Narration text this voice was made for. Used to detect an outdated AI voice after the text is edited. */
+  narrationAtGeneration?: string;
 }
 
 export interface StudioAudioSettings {

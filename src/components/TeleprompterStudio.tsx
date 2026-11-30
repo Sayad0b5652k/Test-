@@ -117,6 +117,8 @@ export const TeleprompterStudio: React.FC<TeleprompterStudioProps> = ({
           enhancedBuffer: enhancedBuf,
           durationSec: enhancedBuf.duration,
           enhancedApplied: settings.voiceEnhanceEnabled,
+          sourceBlob: blob,
+          narrationAtGeneration: scene.narration,
         });
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Failed to process recorded voice.');
@@ -144,6 +146,8 @@ export const TeleprompterStudio: React.FC<TeleprompterStudioProps> = ({
         enhancedBuffer: enhancedBuf,
         durationSec: enhancedBuf.duration,
         enhancedApplied: settings.voiceEnhanceEnabled,
+        sourceBlob: file,
+        narrationAtGeneration: scene.narration,
       });
     } catch {
       setErrorMsg('Could not decode this audio file. Try MP3, WAV, or M4A.');

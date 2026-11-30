@@ -23,7 +23,11 @@ import {
   VectorPresetId,
 } from '../types/studio';
 import { VECTOR_PRESETS } from '../engine/vectorLibrary';
-import { decodeBase64Audio, getSharedAudioContext } from '../audio/voiceStudio';
+import {
+  decodeBase64Audio,
+  getSharedAudioContext,
+  isAiVoiceOutdated,
+} from '../audio/voiceStudio';
 
 interface SceneInspectorProps {
   project: StoryboardProject;
@@ -34,6 +38,7 @@ interface SceneInspectorProps {
   onDeleteScene: (sceneId: string) => void;
   onExpandChapters: () => Promise<void>;
   isExpanding: boolean;
+  notice: { kind: 'info' | 'error'; text: string } | null;
   onAutoFetchAllPhotos: () => Promise<void>;
   autoPhotosBusy: boolean;
   audioAssets: Record<string, SceneAudioAsset>;
@@ -105,6 +110,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
   onDeleteScene,
   onExpandChapters,
   isExpanding,
+  notice,
   onAutoFetchAllPhotos,
   autoPhotosBusy,
   audioAssets,
@@ -130,6 +136,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
   if (!scene) return null;
 
   const hasAudio = Boolean(audioAssets[scene.id]);
+  const voiceOutdated = isAiVoiceOutdated(scene.narration, audioAssets[scene.id]);
   const isBusyThis = ttsBusySceneId === scene.id;
 
   const stopPreviewVoice = () => {
@@ -430,6 +437,19 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
           </div>
         </div>
 
+        {notice && (
+          <p
+            role="status"
+            className={`mb-3 rounded-md border px-2.5 py-1.5 text-[11px] font-medium ${
+              notice.kind === 'error'
+                ? 'border-red-200 bg-red-50 text-red-700'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+            }`}
+          >
+            {notice.text}
+          </p>
+        )}
+
         <div className="flex max-h-[200px] flex-col gap-1.5 overflow-y-auto pr-1">
           {project.scenes.map((sc, idx) => {
             const active = idx === selectedSceneIndex;
@@ -462,8 +482,18 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                   </p>
                 </div>
 
-                <span className="text-[11px] font-medium text-zinc-600 whitespace-nowrap shrink-0">
-                  {scAudio ? (scAudio.source === 'ai_tts' ? 'AI Voice' : 'Mic Ready') : 'Silent'}
+                <span
+                  className={`text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                    isAiVoiceOutdated(sc.narration, scAudio) ? 'text-amber-700' : 'text-zinc-600'
+                  }`}
+                >
+                  {scAudio
+                    ? isAiVoiceOutdated(sc.narration, scAudio)
+                      ? 'Voice outdated'
+                      : scAudio.source === 'ai_tts'
+                        ? 'AI Voice'
+                        : 'Mic Ready'
+                    : 'Silent'}
                 </span>
               </button>
             );
@@ -489,7 +519,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               ) : (
                 <AudioLines className="h-3 w-3" />
               )}
-              {hasAudio ? 'Regenerate Voice' : 'Generate Voice'}
+              {voiceOutdated ? 'Update Voice' : hasAudio ? 'Regenerate Voice' : 'Generate Voice'}
             </button>
             {project.scenes.length > 1 && (
               <button
@@ -547,6 +577,11 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               onChange={(e) => onUpdateScene(scene.id, { narration: e.target.value })}
               className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-2 text-xs leading-relaxed text-zinc-900 outline-none focus:border-[#1E3A8A]"
             />
+            {voiceOutdated && (
+              <p className="mt-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-800">
+                Narration changed since this AI voice was made. Tap “Update Voice” so the audio matches the text.
+              </p>
+            )}
           </div>
 
           {/* Multi-Beat Staggered Points Editor */}

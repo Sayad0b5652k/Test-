@@ -1,3 +1,18 @@
+import type { SceneAudioAsset } from '../types/studio';
+
+/**
+ * True when an AI-generated voice was made for different narration text than the scene has now.
+ * Your own recordings / uploads are never flagged: that audio is yours, whatever the on-screen text says.
+ */
+export function isAiVoiceOutdated(narration: string, asset?: SceneAudioAsset): boolean {
+  return Boolean(
+    asset &&
+      asset.source === 'ai_tts' &&
+      asset.narrationAtGeneration !== undefined &&
+      asset.narrationAtGeneration !== narration
+  );
+}
+
 export interface EnhanceVoiceOptions {
   enhanceEnabled: boolean;
   trimSilence: boolean;
@@ -29,6 +44,15 @@ export async function decodeBase64Audio(base64: string, mimeType = 'audio/wav'):
     const buf = await blob.arrayBuffer();
     return await ctx.decodeAudioData(buf);
   }
+}
+
+export function base64ToBlob(base64: string, mimeType = 'audio/mpeg'): Blob {
+  const binaryStr = atob(base64);
+  const bytes = new Uint8Array(binaryStr.length);
+  for (let i = 0; i < binaryStr.length; i++) {
+    bytes[i] = binaryStr.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
 }
 
 export async function decodeBlobAudio(blob: Blob): Promise<AudioBuffer> {

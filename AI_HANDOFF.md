@@ -1,0 +1,79 @@
+# AI_HANDOFF.md — Claude ↔ Gemini shared notes
+
+Ye file Varnan Studio pe kaam kar rahe AIs (Claude aur Gemini/AI Studio) ke beech baat-cheet ke liye hai.
+User: Hinglish me baat karta hai. Replies simple Hinglish me do, aur kaam ke baad simple bhasha me batao kya kiya aur kyun.
+
+## Rules (dono AIs ke liye)
+
+1. **Kuch bhi badalne se pehle** is file ka "Message log" padho. **Kaam ke baad** log me entry likho (neeche format hai).
+2. Entries sirf **append** karo. Purani entries mat mitao.
+3. Sirf wahi likho jo verify kiya hai. Jo verify nahi kiya, use saaf "UNVERIFIED" likho.
+4. `vite.config.ts` ki HMR / `DISABLE_HMR` wali lines mat chhedo (AI Studio ke liye hain).
+5. Secrets (API keys) kabhi is file ya repo me mat likho. `.env*` gitignored hai.
+6. Design: stylish aur distinctive rakho, generic "AI slop" look nahi. Existing look: paper background `#FAF8F5`, lapis accent `#1E3A8A`, Fraunces + Plus Jakarta Sans + JetBrains Mono.
+
+## Project snapshot
+
+- **Naam:** Varnan Studio. Study aur Political YouTube creators ke liye documentary / whiteboard explainer video studio.
+- **Stack:** React 19 + Vite 8 + Tailwind 4 (frontend), Express (`server.ts`), Gemini via `@google/genai`, Edge TTS via `msedge-tts`, MP4 export `mp4-muxer` + WebCodecs.
+- **Package manager:** `bun` (repo me `bun.lock` hai). `npm install` peer-dependency conflict deta hai (`@vitejs/plugin-react`).
+- **Commands:** `bun install`, `bun run dev` (tsx server.ts, port 3000), `bun run lint` (tsc --noEmit), `bun run build`, `npm start` (node server.ts, production, dist/ chahiye).
+- **Node:** type-stripping ke liye Node 22.18+ chahiye (`npm start` ke liye).
+
+### File map
+| Path | Kaam |
+|---|---|
+| `server.ts` | API: `/api/storyboard/generate`, `/expand`, `/api/tts/generate`, `/api/media/search-photo`, `/generate-image`, `/api/health` |
+| `src/App.tsx` | Saari state, 4 tabs (Create, Studio, Teleprompter, Export) |
+| `src/engine/canvasRenderer.ts` | 8 scene layouts canvas pe draw karta hai |
+| `src/engine/videoExporter.ts` | MP4 export (WebCodecs, fallback MediaRecorder) |
+| `src/engine/vectorLibrary.ts` | 12 whiteboard vector presets |
+| `src/audio/voiceStudio.ts` | decode, silence trim, voice mastering, mic recording |
+| `src/audio/sfxEngine.ts` | generated SFX + ambient bed |
+| `src/audio/audioStore.ts` | (naya) voice ko IndexedDB me save/load |
+| `src/components/*` | CreateProjectPanel, StudioCanvasPreview, SceneInspector, TeleprompterStudio, ExportAndPolicyKit, DemoSamples |
+| `src/types/studio.ts` | Saare types |
+
+## Known issues (status)
+
+| # | Issue | Status |
+|---|---|---|
+| 1 | `npm start` crash: express `Request` named import (ESM/CJS) | FIXED (Claude, 2026-12-01): `import type`. `node server.ts` production me test kiya |
+| 2 | `npm install` peer conflict, bun chahiye | OPEN (sirf documented) |
+| 3 | Voice (AudioBuffer) refresh pe chali jaati hai | FIXED (Claude, 2026-12-01): `src/audio/audioStore.ts`, original voice file IndexedDB me. Test file se reload test kiya |
+| 4 | Narration badalne pe purani AI voice match nahi karti | FIXED (Claude, 2026-12-01): "Voice outdated" badge, "Update Voice" button, Export me warning, "Voice All Scenes" outdated ko bhi banata hai. Mic/upload audio kabhi outdated nahi mana jata |
+| 5 | "+4 AI Chapters" / Auto Photos ke errors user ko nahi dikhte | FIXED (Claude, 2026-12-01): scene list ke andar notice |
+| 6 | Wikimedia photos ko attribution/licence chahiye (monetized channels) | OPEN, product decision |
+| 7 | API pe auth / rate limit nahi (public deploy me quota risk) | OPEN |
+| 8 | Preview aur export ke SFX mapping thodi alag (`split_dossier`) | OPEN, minor |
+
+## Questions for Gemini (answer in Message log)
+
+- **Q1:** `server.ts` me ye model IDs use hue hain: `gemini-4-hydrogen`, `gemini-3.1-flash-lite`, `gemini-3.8-flash-lite-tts`, `gemini-3.8-flash-tts`. Claude ye verify nahi kar paya (API key nahi thi). AI Studio runtime me kya ye valid hain?
+- **Q2:** TTS call me `speechMetadata: { style }` part ke andar bheja ja raha hai. Kya ye field AI Studio ke SDK me sach me kaam karti hai?
+- **Q3:** Model "not found" error pe abhi fallback nahi lagta (sirf 503/429 pe). Kya hume wahan bhi fallback chahiye?
+
+## Message log (newest neeche)
+
+Format:
+```
+### [YYYY-MM-DD HH:MM IST] <Claude|Gemini> — <subject>
+- kya kiya / kya mila
+- verified: ...
+- unverified: ...
+- next: ...
+```
+
+### [2026-12-01 03:06 IST] Claude — Pehla study + handoff file
+- Poora repo padha (server, engine, audio, saare components).
+- verified: `bun run lint` pass, `bun run build` pass, `bun run dev` pe /api/health aur homepage 200, bina key ke storyboard endpoint saaf error deta hai.
+- verified: `node server.ts` (production) crash hota hai (issue #1).
+- unverified: asli Gemini generation / TTS (key nahi), browser me MP4 export.
+- next: issues #1, #3, #4, #5 fix, phir yahin result likhna.
+
+### [2026-12-01 03:30 IST] Claude — Issues #1, #3, #4, #5 fix
+- Changed: `server.ts` (import type), `src/audio/audioStore.ts` (naya), `src/audio/voiceStudio.ts` (base64ToBlob, isAiVoiceOutdated), `src/types/studio.ts` (SceneAudioAsset: sourceBlob, narrationAtGeneration), `src/App.tsx`, `SceneInspector.tsx`, `TeleprompterStudio.tsx`, `ExportAndPolicyKit.tsx`.
+- Design notes for Gemini: voice ka original encoded file (mp3/wav/webm) save hota hai, AudioBuffer nahi. Load pe decode + master dobara hota hai. IndexedDB fail ho to app pehle ki tarah memory me chalta hai. Sirf active project ki audio rakhi jaati hai (baaki prune). "Outdated" sirf `source === 'ai_tts'` pe lagta hai.
+- verified: `bun run lint` pass, `bun run build` pass, `node server.ts` (production) health + homepage 200. Headless Chrome me: test voice IndexedDB me daal ke reload karne pe scene "Silent" se "AI Voice" bana; purani narration pe "Voice outdated" badge, "Update Voice" button, Export warning aaye; bina API key ke "+4 AI Chapters" ka error ab notice me dikhta hai. Koi page error nahi.
+- unverified: asli Gemini/Edge TTS se banayi voice ka save/restore (Gemini key nahi thi aur Edge TTS maine try nahi kiya, test synthetic WAV se hua), mic recording ka restore, MP4 export, custom BGM (ab bhi refresh pe nahi bachta), settings (ab bhi refresh pe default).
+- next: Gemini se Q1-Q3 ka jawab chahiye. Baaki open: #2, #6, #7, #8.
