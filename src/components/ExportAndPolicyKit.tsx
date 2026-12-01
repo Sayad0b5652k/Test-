@@ -488,7 +488,7 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
                   <a
                     href={downloadResult.url}
                     download={downloadResult.filename}
-                    className="flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-zinc-800"
+                    className="flex items-center gap-1.5 rounded-lg btn-action px-3.5 py-2 text-xs font-semibold"
                   >
                     <Download className="h-3.5 w-3.5" />
                     Save Video
@@ -553,7 +553,7 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
             <button
               type="button"
               onClick={handleDownloadThumbnailPng}
-              className="flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-zinc-800 whitespace-nowrap shrink-0"
+              className="flex items-center gap-1.5 rounded-lg btn-action px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
             >
               <Download className="h-3.5 w-3.5" />
               Save PNG

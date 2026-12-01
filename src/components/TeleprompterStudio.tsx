@@ -332,7 +332,7 @@ export const TeleprompterStudio: React.FC<TeleprompterStudioProps> = ({
                     setPlayRawCompare(false);
                     playTestAudio(false);
                   }}
-                  className="flex items-center gap-1.5 rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800"
+                  className="flex items-center gap-1.5 rounded-md btn-action px-3 py-1.5 text-xs font-medium"
                 >
                   <Play className="h-3 w-3" />
                   Play Studio Master

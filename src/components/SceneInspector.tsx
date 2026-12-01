@@ -15,8 +15,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AspectRatio,
   SceneAudioAsset,
   SceneVisualType,
+  StudioAudioSettings,
+  VisualStyle,
   StoryboardProject,
   StoryboardScene,
   TtsVoiceName,
@@ -34,13 +37,7 @@ interface SceneInspectorProps {
   selectedSceneIndex: number;
   onSelectSceneIndex: (idx: number) => void;
   onUpdateScene: (sceneId: string, patch: Partial<StoryboardScene>) => void;
-  onAddBlankScene: () => void;
   onDeleteScene: (sceneId: string) => void;
-  onExpandChapters: () => Promise<void>;
-  isExpanding: boolean;
-  notice: { kind: 'info' | 'error'; text: string } | null;
-  onAutoFetchAllPhotos: () => Promise<void>;
-  autoPhotosBusy: boolean;
   audioAssets: Record<string, SceneAudioAsset>;
   selectedTtsVoice: TtsVoiceName;
   onChangeTtsVoice: (v: TtsVoiceName) => void;
@@ -49,7 +46,19 @@ interface SceneInspectorProps {
   ttsBusySceneId: string | null;
   ttsBatchProgress: { current: number; total: number } | null;
   onJumpToTeleprompter: () => void;
+  settings: StudioAudioSettings;
+  onUpdateProjectStyle: (style: VisualStyle) => void;
+  onUpdateAspectRatio: (ratio: AspectRatio) => void;
+  onToggleSetting: (key: 'showCaptions' | 'showSourceTags' | 'showHandInWhiteboard') => void;
 }
+
+type InspectorTab = 'words' | 'visual' | 'voice' | 'look';
+const INSPECTOR_TABS: { id: InspectorTab; label: string }[] = [
+  { id: 'words', label: 'Words' },
+  { id: 'visual', label: 'Visual' },
+  { id: 'voice', label: 'Voice' },
+  { id: 'look', label: 'Look' },
+];
 
 const VISUAL_TYPE_OPTIONS: { value: SceneVisualType; label: string }[] = [
   { value: 'hook_title', label: 'Hook & Stat Poster' },
@@ -106,13 +115,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
   selectedSceneIndex,
   onSelectSceneIndex,
   onUpdateScene,
-  onAddBlankScene,
   onDeleteScene,
-  onExpandChapters,
-  isExpanding,
-  notice,
-  onAutoFetchAllPhotos,
-  autoPhotosBusy,
   audioAssets,
   selectedTtsVoice,
   onChangeTtsVoice,
@@ -121,7 +124,12 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
   ttsBusySceneId,
   ttsBatchProgress,
   onJumpToTeleprompter,
+  settings,
+  onUpdateProjectStyle,
+  onUpdateAspectRatio,
+  onToggleSetting,
 }) => {
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('words');
   const [inspectorError, setInspectorError] = useState<string | null>(null);
   const [mediaBusy, setMediaBusy] = useState<'wiki' | 'cf' | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
@@ -307,204 +315,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Batch Voice Bar */}
-      <div className="rounded-xl border border-zinc-200/90 bg-white p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <p className="text-xs font-semibold text-zinc-900">Voiceover Controls</p>
-            <p className="text-[11px] text-zinc-500">
-              Free unlimited Neural Voices, Gemini Studio voices, or your own mic voice.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onJumpToTeleprompter}
-            className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-100 whitespace-nowrap shrink-0"
-          >
-            <Mic className="h-3.5 w-3.5 text-accent" />
-            Record My Voice
-          </button>
-        </div>
-
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <select
-            value={selectedTtsVoice}
-            onChange={(e) => {
-              stopPreviewVoice();
-              onChangeTtsVoice(e.target.value as TtsVoiceName);
-            }}
-            aria-label="Select AI narrator voice"
-            className="min-w-[180px] flex-1 rounded-lg border border-zinc-200 bg-panel px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-accent"
-          >
-            <optgroup label="Free Unlimited Neural Voices (Recommended)">
-              {FREE_NEURAL_VOICES.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.label}
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label="Gemini Studio Voices (Auto-Backup on Limit)">
-              {GEMINI_VOICES.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.label}
-                </option>
-              ))}
-            </optgroup>
-          </select>
-
-          <button
-            type="button"
-            onClick={handlePreviewSelectedVoice}
-            disabled={previewBusy}
-            className="flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-            title="Listen to selected voice sample"
-          >
-            {previewBusy ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-            ) : previewPlaying ? (
-              <Square className="h-3 w-3 fill-zinc-800 text-zinc-800" />
-            ) : (
-              <Volume2 className="h-3.5 w-3.5 text-accent" />
-            )}
-            {previewPlaying ? 'Stop' : 'Preview'}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleGenerateAll}
-            disabled={Boolean(ttsBatchProgress) || Boolean(ttsBusySceneId)}
-            className="flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            {ttsBatchProgress ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Voice {ttsBatchProgress.current}/{ttsBatchProgress.total}
-              </>
-            ) : (
-              <>
-                <AudioLines className="h-3.5 w-3.5" />
-                Voice All Scenes
-              </>
-            )}
-          </button>
-        </div>
-
-        {inspectorError && (
-          <p className="mt-2 text-xs font-medium text-red-600">{inspectorError}</p>
-        )}
-      </div>
-
-      {/* Scene Timeline Rail */}
-      <div className="rounded-xl border border-zinc-200/90 bg-white p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-zinc-800">
-            Scenes ({project.scenes.length})
-          </span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onAutoFetchAllPhotos}
-              disabled={autoPhotosBusy}
-              className="flex items-center gap-1 rounded-md border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-              title="Automatically attach editorial photos to scenes missing visuals"
-            >
-              {autoPhotosBusy ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <Images className="h-3 w-3 text-accent" />
-              )}
-              Auto Photos
-            </button>
-            <button
-              type="button"
-              onClick={onAddBlankScene}
-              className="flex items-center gap-1 rounded-md border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0"
-            >
-              <Plus className="h-3 w-3" />
-              Add Scene
-            </button>
-            <button
-              type="button"
-              onClick={onExpandChapters}
-              disabled={isExpanding}
-              className="flex items-center gap-1 rounded-md bg-panel-2 px-2.5 py-1 text-xs font-medium text-zinc-800 hover:bg-panel-2 disabled:opacity-50 whitespace-nowrap shrink-0"
-              title="Append 4 deeper follow-up chapters using AI"
-            >
-              {isExpanding ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <Sparkles className="h-3 w-3 text-accent" />
-              )}
-              +4 AI Chapters
-            </button>
-          </div>
-        </div>
-
-        {notice && (
-          <p
-            role="status"
-            className={`mb-3 rounded-md border px-2.5 py-1.5 text-[11px] font-medium ${
-              notice.kind === 'error'
-                ? 'border-red-200 bg-red-50 text-red-700'
-                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-            }`}
-          >
-            {notice.text}
-          </p>
-        )}
-
-        <div className="flex max-h-[200px] flex-col gap-1.5 overflow-y-auto pr-1">
-          {project.scenes.map((sc, idx) => {
-            const active = idx === selectedSceneIndex;
-            const scAudio = audioAssets[sc.id];
-            return (
-              <button
-                key={sc.id}
-                type="button"
-                onClick={() => onSelectSceneIndex(idx)}
-                className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left transition-colors ${
-                  active
-                    ? 'border-accent bg-selected'
-                    : 'border-zinc-200/70 bg-panel hover:bg-zinc-100/80'
-                }`}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 text-[11px] text-zinc-500">
-                    <span className="font-mono-nums font-semibold text-zinc-700">
-                      {String(idx + 1).padStart(2, '0')}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="truncate">{sc.visualType.replace('_', ' ')}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono-nums">
-                      {(scAudio ? scAudio.durationSec : sc.durationSec).toFixed(1)}s
-                    </span>
-                  </div>
-                  <p className="truncate text-xs font-semibold text-zinc-900">
-                    {sc.chapterTitle}
-                  </p>
-                </div>
-
-                <span
-                  className={`text-[11px] font-medium whitespace-nowrap shrink-0 ${
-                    isAiVoiceOutdated(sc.narration, scAudio) ? 'text-amber-700' : 'text-zinc-600'
-                  }`}
-                >
-                  {scAudio
-                    ? isAiVoiceOutdated(sc.narration, scAudio)
-                      ? 'Voice outdated'
-                      : scAudio.source === 'ai_tts'
-                        ? 'AI Voice'
-                        : 'Mic Ready'
-                    : 'Silent'}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Active Scene Editor */}
+      {/* Active Scene Editor, split into four tabs so everything has one clear place */}
       <div className="rounded-xl border border-zinc-200/90 bg-white p-4">
         <div className="flex items-center justify-between gap-2 border-b border-zinc-200/70 pb-3">
           <span className="text-xs font-semibold text-zinc-900">
@@ -515,7 +326,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               type="button"
               onClick={handleGenerateOne}
               disabled={isBusyThis || Boolean(ttsBatchProgress)}
-              className="flex items-center gap-1.5 rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="flex items-center gap-1.5 rounded-md btn-action px-3 py-1.5 text-xs font-medium disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               {isBusyThis ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -537,8 +348,28 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
           </div>
         </div>
 
-        <div className="mt-3 flex flex-col gap-3">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="mt-3 grid grid-cols-4 gap-1 rounded-xl bg-panel-2 p-1" role="tablist">
+          {INSPECTOR_TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={inspectorTab === t.id}
+              onClick={() => setInspectorTab(t.id)}
+              className={`rounded-lg px-2 py-1.5 text-xs font-medium transition-colors ${
+                inspectorTab === t.id
+                  ? 'bg-white text-zinc-900 shadow-xs font-semibold'
+                  : 'text-zinc-500 hover:text-zinc-900'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-4 flex flex-col gap-3">
+          {inspectorTab === 'words' && (
+            <>
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-600">
                 Chapter Label
@@ -550,26 +381,6 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                 className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
               />
             </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-zinc-600">
-                Visual Layout
-              </label>
-              <select
-                value={scene.visualType}
-                onChange={(e) =>
-                  onUpdateScene(scene.id, { visualType: e.target.value as SceneVisualType })
-                }
-                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
-              >
-                {VISUAL_TYPE_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
           <div>
             <label className="mb-1 block text-[11px] font-medium text-zinc-600">
               Voiceover Narration
@@ -586,7 +397,6 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               </p>
             )}
           </div>
-
           {/* Multi-Beat Staggered Points Editor */}
           <div>
             <label className="mb-1 block text-[11px] font-medium text-zinc-600">
@@ -607,7 +417,62 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-2 text-xs leading-relaxed text-zinc-900 outline-none focus:border-accent"
             />
           </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-600">
+                Keywords (comma separated)
+              </label>
+              <input
+                type="text"
+                value={scene.onScreenKeywords.join(', ')}
+                onChange={(e) =>
+                  onUpdateScene(scene.id, {
+                    onScreenKeywords: e.target.value
+                      .split(',')
+                      .map((s) => s.trim())
+                      .filter(Boolean)
+                      .slice(0, 4),
+                  })
+                }
+                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-600">
+                Source Citation Tag
+              </label>
+              <input
+                type="text"
+                value={scene.sourceCitation || ''}
+                placeholder="e.g. Source: NCERT / ECI"
+                onChange={(e) => onUpdateScene(scene.id, { sourceCitation: e.target.value })}
+                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
+              />
+            </div>
+          </div>
+            </>
+          )}
 
+          {inspectorTab === 'visual' && (
+            <>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-600">
+                Visual Layout
+              </label>
+              <select
+                value={scene.visualType}
+                onChange={(e) =>
+                  onUpdateScene(scene.id, { visualType: e.target.value as SceneVisualType })
+                }
+                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
+              >
+                {VISUAL_TYPE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           {/* Scene Media & News Clipping Attachment */}
           <div className="rounded-lg border border-zinc-200/80 bg-panel p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -700,7 +565,6 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               <p className="mt-2 text-[11px] font-medium text-red-600">{mediaError}</p>
             )}
           </div>
-
           {scene.visualType === 'vector_sketch' && (
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-600">
@@ -784,40 +648,151 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               />
             </div>
           )}
+            </>
+          )}
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {inspectorTab === 'voice' && (
+      <div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-zinc-900">Voiceover Controls</p>
+            <p className="text-[11px] text-zinc-500">
+              Free unlimited Neural Voices, Gemini Studio voices, or your own mic voice.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onJumpToTeleprompter}
+            className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-100 whitespace-nowrap shrink-0"
+          >
+            <Mic className="h-3.5 w-3.5 text-accent" />
+            Record My Voice
+          </button>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <select
+            value={selectedTtsVoice}
+            onChange={(e) => {
+              stopPreviewVoice();
+              onChangeTtsVoice(e.target.value as TtsVoiceName);
+            }}
+            aria-label="Select AI narrator voice"
+            className="min-w-[180px] flex-1 rounded-lg border border-zinc-200 bg-panel px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-accent"
+          >
+            <optgroup label="Free Unlimited Neural Voices (Recommended)">
+              {FREE_NEURAL_VOICES.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.label}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="Gemini Studio Voices (Auto-Backup on Limit)">
+              {GEMINI_VOICES.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.label}
+                </option>
+              ))}
+            </optgroup>
+          </select>
+
+          <button
+            type="button"
+            onClick={handlePreviewSelectedVoice}
+            disabled={previewBusy}
+            className="flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+            title="Listen to selected voice sample"
+          >
+            {previewBusy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+            ) : previewPlaying ? (
+              <Square className="h-3 w-3 fill-zinc-800 text-zinc-800" />
+            ) : (
+              <Volume2 className="h-3.5 w-3.5 text-accent" />
+            )}
+            {previewPlaying ? 'Stop' : 'Preview'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleGenerateAll}
+            disabled={Boolean(ttsBatchProgress) || Boolean(ttsBusySceneId)}
+            className="flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            {ttsBatchProgress ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Voice {ttsBatchProgress.current}/{ttsBatchProgress.total}
+              </>
+            ) : (
+              <>
+                <AudioLines className="h-3.5 w-3.5" />
+                Voice All Scenes
+              </>
+            )}
+          </button>
+        </div>
+
+        {inspectorError && (
+          <p className="mt-2 text-xs font-medium text-red-600">{inspectorError}</p>
+        )}
+      </div>
+          )}
+
+          {inspectorTab === 'look' && (
+          <div className="flex flex-col gap-4">
             <div>
-              <label className="mb-1 block text-[11px] font-medium text-zinc-600">
-                Keywords (comma separated)
-              </label>
-              <input
-                type="text"
-                value={scene.onScreenKeywords.join(', ')}
-                onChange={(e) =>
-                  onUpdateScene(scene.id, {
-                    onScreenKeywords: e.target.value
-                      .split(',')
-                      .map((s) => s.trim())
-                      .filter(Boolean)
-                      .slice(0, 4),
-                  })
-                }
-                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
-              />
+              <p className="mb-1.5 text-[11px] font-medium text-zinc-600">Video style</p>
+              <div className="flex items-center gap-1 rounded-lg bg-panel-2 p-1">
+                {([['documentary', 'Documentary Motion'], ['whiteboard', 'Whiteboard 2.0']] as const).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => onUpdateProjectStyle(id)}
+                    className={`flex-1 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                      project.visualStyle === id ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
             <div>
-              <label className="mb-1 block text-[11px] font-medium text-zinc-600">
-                Source Citation Tag
+              <p className="mb-1.5 text-[11px] font-medium text-zinc-600">Shape</p>
+              <div className="flex items-center gap-1 rounded-lg bg-panel-2 p-1">
+                {([['16:9', '16:9 Long'], ['9:16', '9:16 Shorts']] as const).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => onUpdateAspectRatio(id)}
+                    className={`flex-1 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                      project.aspectRatio === id ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex flex-col gap-2.5 text-xs text-zinc-700">
+              <label className="flex cursor-pointer items-center gap-2 select-none">
+                <input type="checkbox" checked={settings.showCaptions} onChange={() => onToggleSetting('showCaptions')} className="h-3.5 w-3.5 rounded accent-accent" />
+                Kinetic Captions
               </label>
-              <input
-                type="text"
-                value={scene.sourceCitation || ''}
-                placeholder="e.g. Source: NCERT / ECI"
-                onChange={(e) => onUpdateScene(scene.id, { sourceCitation: e.target.value })}
-                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
-              />
+              <label className="flex cursor-pointer items-center gap-2 select-none">
+                <input type="checkbox" checked={settings.showSourceTags} onChange={() => onToggleSetting('showSourceTags')} className="h-3.5 w-3.5 rounded accent-accent" />
+                Source Citations
+              </label>
+              {project.visualStyle === 'whiteboard' && (
+                <label className="flex cursor-pointer items-center gap-2 select-none">
+                  <input type="checkbox" checked={settings.showHandInWhiteboard} onChange={() => onToggleSetting('showHandInWhiteboard')} className="h-3.5 w-3.5 rounded accent-accent" />
+                  Drawing Hand
+                </label>
+              )}
             </div>
           </div>
+          )}
         </div>
       </div>
     </div>

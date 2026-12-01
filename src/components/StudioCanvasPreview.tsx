@@ -29,9 +29,6 @@ interface StudioCanvasPreviewProps {
   onSelectSceneIndex: (idx: number) => void;
   audioAssets: Record<string, SceneAudioAsset>;
   settings: StudioAudioSettings;
-  onUpdateProjectStyle: (style: VisualStyle) => void;
-  onUpdateAspectRatio: (ratio: AspectRatio) => void;
-  onToggleSetting: (key: 'showCaptions' | 'showSourceTags' | 'showHandInWhiteboard') => void;
 }
 
 export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
@@ -40,9 +37,6 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
   onSelectSceneIndex,
   audioAssets,
   settings,
-  onUpdateProjectStyle,
-  onUpdateAspectRatio,
-  onToggleSetting,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -287,61 +281,6 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
 
   return (
     <div className="flex flex-col gap-3">
-      {/* Top Stage Bar: Style & Ratio Switchers */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/80 pb-3">
-        <div className="flex items-center gap-1 rounded-lg bg-panel-2 p-1">
-          <button
-            type="button"
-            onClick={() => onUpdateProjectStyle('documentary')}
-            className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-              project.visualStyle === 'documentary'
-                ? 'bg-white text-zinc-900 shadow-xs'
-                : 'text-zinc-600 hover:text-zinc-900'
-            }`}
-          >
-            Documentary Motion
-          </button>
-          <button
-            type="button"
-            onClick={() => onUpdateProjectStyle('whiteboard')}
-            className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-              project.visualStyle === 'whiteboard'
-                ? 'bg-white text-zinc-900 shadow-xs'
-                : 'text-zinc-600 hover:text-zinc-900'
-            }`}
-          >
-            Whiteboard 2.0
-          </button>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1 rounded-lg bg-panel-2 p-1">
-            <button
-              type="button"
-              onClick={() => onUpdateAspectRatio('16:9')}
-              className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                project.aspectRatio === '16:9'
-                  ? 'bg-white text-zinc-900 shadow-xs'
-                  : 'text-zinc-600 hover:text-zinc-900'
-              }`}
-            >
-              16:9 Long
-            </button>
-            <button
-              type="button"
-              onClick={() => onUpdateAspectRatio('9:16')}
-              className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                project.aspectRatio === '9:16'
-                  ? 'bg-white text-zinc-900 shadow-xs'
-                  : 'text-zinc-600 hover:text-zinc-900'
-              }`}
-            >
-              9:16 Shorts
-            </button>
-          </div>
-        </div>
-      </div>
-
       {/* Main Canvas Stage */}
       <div className="flex items-center justify-center rounded-xl border border-zinc-200/90 bg-panel-2 p-3 sm:p-4">
         <canvas
@@ -373,7 +312,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
           <button
             type="button"
             onClick={() => setIsPlaying((p) => !p)}
-            className="flex h-9 items-center gap-2 rounded-lg bg-zinc-900 px-4 text-xs font-semibold text-white transition-colors hover:bg-zinc-800 whitespace-nowrap shrink-0"
+            className="flex h-9 items-center gap-2 rounded-lg btn-action px-4 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
           >
             {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
             {isPlaying ? 'Pause' : 'Play Preview'}
@@ -436,37 +375,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
 
       {/* Subtle Visual Layer Switches + Audio Readout */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-xs text-zinc-600">
-        <div className="flex flex-wrap items-center gap-4">
-          <label className="flex cursor-pointer items-center gap-1.5 select-none">
-            <input
-              type="checkbox"
-              checked={settings.showCaptions}
-              onChange={() => onToggleSetting('showCaptions')}
-              className="h-3.5 w-3.5 rounded accent-accent"
-            />
-            <span>Kinetic Captions</span>
-          </label>
-          <label className="flex cursor-pointer items-center gap-1.5 select-none">
-            <input
-              type="checkbox"
-              checked={settings.showSourceTags}
-              onChange={() => onToggleSetting('showSourceTags')}
-              className="h-3.5 w-3.5 rounded accent-accent"
-            />
-            <span>Source Citations</span>
-          </label>
-          {project.visualStyle === 'whiteboard' && (
-            <label className="flex cursor-pointer items-center gap-1.5 select-none">
-              <input
-                type="checkbox"
-                checked={settings.showHandInWhiteboard}
-                onChange={() => onToggleSetting('showHandInWhiteboard')}
-                className="h-3.5 w-3.5 rounded accent-accent"
-              />
-              <span>Drawing Hand</span>
-            </label>
-          )}
-        </div>
+        <span className="text-[11px] text-zinc-400">Captions, style and shape live in the Look tab</span>
 
         <span className="text-xs text-zinc-500">
           Scene {selectedSceneIndex + 1} voice:{' '}

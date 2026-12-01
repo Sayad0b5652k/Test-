@@ -15,6 +15,7 @@ import {
 import { CreateProjectPanel } from './components/CreateProjectPanel';
 import { StudioCanvasPreview } from './components/StudioCanvasPreview';
 import { SceneInspector } from './components/SceneInspector';
+import { SceneFilmstrip } from './components/SceneFilmstrip';
 import { TeleprompterStudio } from './components/TeleprompterStudio';
 import { ExportAndPolicyKit } from './components/ExportAndPolicyKit';
 import {
@@ -133,9 +134,13 @@ export default function App() {
   const [audioReloadTick, setAudioReloadTick] = useState(0);
 
   // The whole app takes the colour mood of the project's niche (Political / Study)
+  const [themeNiche, setThemeNiche] = useState<'political' | 'study'>(project.niche);
   useEffect(() => {
-    document.documentElement.dataset.niche = project.niche;
+    setThemeNiche(project.niche);
   }, [project.niche]);
+  useEffect(() => {
+    document.documentElement.dataset.niche = themeNiche;
+  }, [themeNiche]);
   // result of "+4 AI Chapters" / "Auto Photos", shown inside the scene list so failures are never silent
   const [inspectorNotice, setInspectorNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
 
@@ -503,9 +508,26 @@ export default function App() {
             </span>
           </button>
 
-          <span className="hidden rounded-full bg-selected px-3 py-1 text-xs font-bold text-accent sm:inline-block">
-            {project.niche === 'political' ? 'Political' : 'Study'}
-          </span>
+          <div
+            className="hidden items-center rounded-full bg-panel-2 p-1 sm:flex"
+            role="group"
+            aria-label="Colour mood (changes colours only, not your project)"
+            title="Colour mood only: your project does not change"
+          >
+            {(['political', 'study'] as const).map((n) => (
+              <button
+                key={n}
+                type="button"
+                onClick={() => setThemeNiche(n)}
+                aria-pressed={themeNiche === n}
+                className={`rounded-full px-3.5 py-1 text-xs font-semibold transition-colors ${
+                  themeNiche === n ? 'bg-accent text-white' : 'text-zinc-500 hover:text-zinc-900'
+                }`}
+              >
+                {n === 'political' ? 'Political' : 'Study'}
+              </button>
+            ))}
+          </div>
 
           <nav className="ml-auto hidden items-center gap-1 md:flex">
             {navItems.map((item, i) => {
@@ -574,23 +596,21 @@ export default function App() {
 
         {activeTab === 'studio' && (
           <div className="rise flex flex-col gap-6">
-            {/* Project banner */}
-            <div className="relative flex flex-wrap items-end justify-between gap-4 overflow-hidden rounded-2xl border border-[var(--line)] bg-white px-6 py-5 shadow-[0_20px_40px_-30px_rgba(40,40,60,0.4)]">
-              <div className="pointer-events-none absolute -right-12 -top-16 h-52 w-52 rounded-full bg-selected" />
-              <div className="relative">
+            {/* Project heading */}
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div>
                 <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-accent">
                   {project.niche === 'political' ? 'Political Explainer' : 'Study Lesson'} ·{' '}
                   {project.scenes.length} Scenes · {project.aspectRatio}
                 </p>
-                <h1 className="font-editorial mt-1.5 text-2xl font-semibold tracking-tight text-zinc-900 sm:text-3xl">
+                <h1 className="font-editorial mt-1 text-3xl font-semibold tracking-tight text-zinc-900">
                   {project.title}
                 </h1>
               </div>
-
               <button
                 type="button"
                 onClick={() => setActiveTab('create')}
-                className="relative rounded-xl border border-[var(--line)] bg-panel px-4 py-2 text-xs font-medium text-zinc-800 hover:bg-panel-2 whitespace-nowrap shrink-0"
+                className="shrink-0 whitespace-nowrap rounded-xl border border-[var(--line)] bg-white px-4 py-2 text-xs font-medium text-zinc-800 hover:bg-panel"
               >
                 New Topic / Script
               </button>
@@ -599,22 +619,28 @@ export default function App() {
             {/* 2-Column Balanced Studio Workspace */}
             <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
               <div className="lg:col-span-7">
-                <StudioCanvasPreview
-                  project={project}
-                  selectedSceneIndex={selectedSceneIndex}
-                  onSelectSceneIndex={setSelectedSceneIndex}
-                  audioAssets={audioAssets}
-                  settings={settings}
-                  onUpdateProjectStyle={(visualStyle: VisualStyle) =>
-                    setProject((p) => ({ ...p, visualStyle }))
-                  }
-                  onUpdateAspectRatio={(aspectRatio: AspectRatio) =>
-                    setProject((p) => ({ ...p, aspectRatio }))
-                  }
-                  onToggleSetting={(key) =>
-                    setSettings((s) => ({ ...s, [key]: !s[key] }))
-                  }
-                />
+                <div className="flex flex-col gap-4">
+                  <StudioCanvasPreview
+                    project={project}
+                    selectedSceneIndex={selectedSceneIndex}
+                    onSelectSceneIndex={setSelectedSceneIndex}
+                    audioAssets={audioAssets}
+                    settings={settings}
+                  />
+                  <SceneFilmstrip
+                    project={project}
+                    selectedSceneIndex={selectedSceneIndex}
+                    onSelectSceneIndex={setSelectedSceneIndex}
+                    audioAssets={audioAssets}
+                    settings={settings}
+                    onAddBlankScene={handleAddBlankScene}
+                    onExpandChapters={handleExpandChapters}
+                    isExpanding={isExpanding}
+                    onAutoFetchAllPhotos={handleAutoFetchAllPhotos}
+                    autoPhotosBusy={autoPhotosBusy}
+                    notice={inspectorNotice}
+                  />
+                </div>
               </div>
 
               <div className="lg:col-span-5">
@@ -623,13 +649,7 @@ export default function App() {
                   selectedSceneIndex={selectedSceneIndex}
                   onSelectSceneIndex={setSelectedSceneIndex}
                   onUpdateScene={handleUpdateScene}
-                  onAddBlankScene={handleAddBlankScene}
                   onDeleteScene={handleDeleteScene}
-                  onExpandChapters={handleExpandChapters}
-                  isExpanding={isExpanding}
-                  notice={inspectorNotice}
-                  onAutoFetchAllPhotos={handleAutoFetchAllPhotos}
-                  autoPhotosBusy={autoPhotosBusy}
                   audioAssets={audioAssets}
                   selectedTtsVoice={selectedTtsVoice}
                   onChangeTtsVoice={setSelectedTtsVoice}
@@ -638,6 +658,14 @@ export default function App() {
                   ttsBusySceneId={ttsBusySceneId}
                   ttsBatchProgress={ttsBatchProgress}
                   onJumpToTeleprompter={() => setActiveTab('teleprompter')}
+                  settings={settings}
+                  onUpdateProjectStyle={(visualStyle: VisualStyle) =>
+                    setProject((p) => ({ ...p, visualStyle }))
+                  }
+                  onUpdateAspectRatio={(aspectRatio: AspectRatio) =>
+                    setProject((p) => ({ ...p, aspectRatio }))
+                  }
+                  onToggleSetting={(key) => setSettings((s) => ({ ...s, [key]: !s[key] }))}
                 />
               </div>
             </div>
