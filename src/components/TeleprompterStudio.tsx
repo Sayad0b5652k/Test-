@@ -228,14 +228,14 @@ export const TeleprompterStudio: React.FC<TeleprompterStudioProps> = ({
 
           {/* Delivery Cue */}
           {scene.deliveryCue && (
-            <div className="mt-4 flex items-center gap-2 text-xs text-[#1E3A8A]">
+            <div className="mt-4 flex items-center gap-2 text-xs text-accent">
               <Wand2 className="h-3.5 w-3.5 shrink-0" />
               <span>Delivery cue: {scene.deliveryCue}</span>
             </div>
           )}
 
           {/* Large Readable Teleprompter Script */}
-          <div className="mt-4 rounded-xl bg-[#FAF8F5] p-6 sm:p-8">
+          <div className="mt-4 rounded-xl bg-panel p-6 sm:p-8">
             <p className="font-editorial text-2xl leading-relaxed font-medium text-zinc-900 sm:text-3xl sm:leading-relaxed">
               {scene.narration}
             </p>
@@ -256,7 +256,7 @@ export const TeleprompterStudio: React.FC<TeleprompterStudioProps> = ({
                 className={`flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0 ${
                   isRecording
                     ? 'bg-red-600 hover:bg-red-700'
-                    : 'bg-[#1E3A8A] hover:bg-[#172E6E]'
+                    : 'bg-accent hover:bg-accent-hover'
                 }`}
               >
                 {isRecording ? (
@@ -288,7 +288,7 @@ export const TeleprompterStudio: React.FC<TeleprompterStudioProps> = ({
             <div className="flex items-center gap-3">
               <div className="h-2.5 w-32 overflow-hidden rounded-full bg-zinc-200">
                 <div
-                  className="h-full bg-[#1E3A8A] transition-all duration-75"
+                  className="h-full bg-accent transition-all duration-75"
                   style={{ width: `${Math.round(micLevel * 100)}%` }}
                 />
               </div>
@@ -304,9 +304,9 @@ export const TeleprompterStudio: React.FC<TeleprompterStudioProps> = ({
 
           {/* Before / After Comparison Player */}
           {currentAsset && (
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#F2EFE9] px-4 py-3">
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-panel-2 px-4 py-3">
               <div className="flex items-center gap-2 text-xs text-zinc-700">
-                <Volume2 className="h-4 w-4 text-[#1E3A8A]" />
+                <Volume2 className="h-4 w-4 text-accent" />
                 <span>
                   Compare voice quality:{' '}
                   <strong className="font-semibold">
@@ -332,7 +332,7 @@ export const TeleprompterStudio: React.FC<TeleprompterStudioProps> = ({
                     setPlayRawCompare(false);
                     playTestAudio(false);
                   }}
-                  className="flex items-center gap-1.5 rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800"
+                  className="flex items-center gap-1.5 rounded-md btn-action px-3 py-1.5 text-xs font-medium"
                 >
                   <Play className="h-3 w-3" />
                   Play Studio Master
@@ -357,8 +357,8 @@ export const TeleprompterStudio: React.FC<TeleprompterStudioProps> = ({
                   onClick={() => onSelectSceneIndex(i)}
                   className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left transition-colors ${
                     active
-                      ? 'border-[#1E3A8A] bg-[#EEF2FF]'
-                      : 'border-zinc-200 bg-[#FAF8F5] hover:bg-zinc-100'
+                      ? 'border-accent bg-selected'
+                      : 'border-zinc-200 bg-panel hover:bg-zinc-100'
                   }`}
                 >
                   <span className="font-mono-nums text-[11px] text-zinc-500">
@@ -378,7 +378,7 @@ export const TeleprompterStudio: React.FC<TeleprompterStudioProps> = ({
       <div className="flex flex-col gap-4 lg:col-span-4">
         <div className="rounded-xl border border-zinc-200/90 bg-white p-5">
           <div className="flex items-center gap-2 border-b border-zinc-200/70 pb-3">
-            <Sliders className="h-4 w-4 text-[#1E3A8A]" />
+            <Sliders className="h-4 w-4 text-accent" />
             <h3 className="text-sm font-semibold text-zinc-900">Broadcast Voice Mastering</h3>
           </div>
           <p className="mt-2 text-xs leading-relaxed text-zinc-600">
@@ -395,7 +395,7 @@ export const TeleprompterStudio: React.FC<TeleprompterStudioProps> = ({
                 onChange={(e) =>
                   handleSettingAndReprocess({ voiceEnhanceEnabled: e.target.checked })
                 }
-                className="h-4 w-4 rounded accent-[#1E3A8A]"
+                className="h-4 w-4 rounded accent-accent"
               />
             </label>
 
@@ -405,7 +405,7 @@ export const TeleprompterStudio: React.FC<TeleprompterStudioProps> = ({
                 type="checkbox"
                 checked={settings.trimSilence}
                 onChange={(e) => handleSettingAndReprocess({ trimSilence: e.target.checked })}
-                className="h-4 w-4 rounded accent-[#1E3A8A]"
+                className="h-4 w-4 rounded accent-accent"
               />
             </label>
 
@@ -443,7 +443,7 @@ export const TeleprompterStudio: React.FC<TeleprompterStudioProps> = ({
                 type="checkbox"
                 checked={settings.ambientBedEnabled}
                 onChange={(e) => onUpdateSettings({ ambientBedEnabled: e.target.checked })}
-                className="h-4 w-4 rounded accent-[#1E3A8A]"
+                className="h-4 w-4 rounded accent-accent"
               />
             </label>
 
@@ -471,11 +471,11 @@ export const TeleprompterStudio: React.FC<TeleprompterStudioProps> = ({
                 type="checkbox"
                 checked={settings.sfxEnabled}
                 onChange={(e) => onUpdateSettings({ sfxEnabled: e.target.checked })}
-                className="h-4 w-4 rounded accent-[#1E3A8A]"
+                className="h-4 w-4 rounded accent-accent"
               />
             </label>
 
-            <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-zinc-300 bg-[#FAF8F5] px-3 py-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100">
+            <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-zinc-300 bg-panel px-3 py-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100">
               <Upload className="h-3.5 w-3.5" />
               {settings.customBgmName ? `BGM: ${settings.customBgmName}` : 'Upload Custom BGM (MP3/WAV)'}
               <input
