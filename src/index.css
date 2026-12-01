@@ -1,18 +1,59 @@
 @import "tailwindcss";
 
+/* Midnight Ink: a calm, deep-navy workspace (no pure black, no white glare). Palette is remapped here so every
+   existing class (zinc, red, amber...) follows the theme. zinc-900 = brightest text, zinc-50 = a raised surface. */
+@theme {
+  --color-surface: #1b2236;
+  --color-panel: #151b2d;
+  --color-panel-2: #222a42;
+  --color-selected: rgba(124, 140, 255, 0.14);
+  --color-accent: #6b7bff;
+  --color-accent-hover: #8290ff;
+  --color-ink: #2f3a62;
+  --color-ink-2: #3a4672;
+  --color-saffron: #f5b041;
+
+  --color-zinc-50: #202842;
+  --color-zinc-100: #283152;
+  --color-zinc-200: #323c63;
+  --color-zinc-300: #414d7a;
+  --color-zinc-400: #7d85a6;
+  --color-zinc-500: #98a0bf;
+  --color-zinc-600: #b4bad2;
+  --color-zinc-700: #cdd1e3;
+  --color-zinc-800: #e4e6f1;
+  --color-zinc-900: #f3f1ea;
+
+  --color-red-50: rgba(248, 113, 113, 0.12);
+  --color-red-200: rgba(248, 113, 113, 0.35);
+  --color-red-300: rgba(248, 113, 113, 0.5);
+  --color-red-600: #fca5a5;
+  --color-red-700: #fecaca;
+  --color-amber-50: rgba(245, 176, 65, 0.12);
+  --color-amber-200: rgba(245, 176, 65, 0.35);
+  --color-amber-700: #fcd34d;
+  --color-amber-800: #fde68a;
+  --color-emerald-50: rgba(52, 211, 153, 0.12);
+  --color-emerald-200: rgba(52, 211, 153, 0.35);
+  --color-emerald-700: #6ee7b7;
+  --color-emerald-800: #a7f3d0;
+  --color-emerald-900: #d1fae5;
+}
+
 @layer base {
   :root {
-    --bg-paper: #faf8f5;
-    --bg-rail: #f2efe9;
-    --bg-surface: #ffffff;
-    --ink-primary: #18181b;
-    --ink-secondary: #52525b;
-    --ink-muted: #71717a;
-    --border-hairline: rgba(24, 24, 27, 0.1);
-    --accent-lapis: #1e3a8a;
+    --bg-paper: #0f1424;
+    --bg-rail: #151b2d;
+    --bg-surface: #1b2236;
+    --ink-primary: #f3f1ea;
+    --ink-secondary: #b4bad2;
+    --ink-muted: #98a0bf;
+    --border-hairline: rgba(255, 255, 255, 0.08);
+    --accent-lapis: #6b7bff;
   }
 
   html {
+    color-scheme: dark;
     background-color: var(--bg-paper);
     color: var(--ink-primary);
     font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -24,6 +65,10 @@
     margin: 0;
     min-height: 100vh;
     background-color: var(--bg-paper);
+    background-image:
+      radial-gradient(900px 520px at 8% -8%, rgba(107, 123, 255, 0.16), transparent 60%),
+      radial-gradient(700px 480px at 100% 105%, rgba(245, 176, 65, 0.09), transparent 60%);
+    background-attachment: fixed;
   }
 }
 
@@ -42,7 +87,7 @@ input[type="range"].studio-slider {
   appearance: none;
   height: 4px;
   border-radius: 9999px;
-  background: #d4d4d8;
+  background: #3a4672;
   outline: none;
 }
 
@@ -52,9 +97,9 @@ input[type="range"].studio-slider::-webkit-slider-thumb {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #18181b;
+  background: #f5b041;
   cursor: pointer;
-  border: 2px solid #ffffff;
+  border: 2px solid #1b2236;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 }
 
@@ -69,10 +114,35 @@ input[type="range"].studio-slider::-webkit-slider-thumb {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(24, 24, 27, 0.16);
+  background: rgba(180, 190, 255, 0.22);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(24, 24, 27, 0.28);
+  background: rgba(180, 190, 255, 0.4);
+}
+
+/* Gentle entrance: cards rise in one after another when a tab opens */
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: none; }
+}
+.rise > * { animation: rise-in 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.rise > *:nth-child(2) { animation-delay: 0.07s; }
+.rise > *:nth-child(3) { animation-delay: 0.14s; }
+.rise > *:nth-child(4) { animation-delay: 0.21s; }
+.rise > *:nth-child(n + 5) { animation-delay: 0.28s; }
+
+/* Cards: soft depth + lift on hover so the workspace feels alive but calm */
+main .bg-surface.rounded-xl {
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 18px 40px -24px rgba(0, 0, 0, 0.6);
+  transition: border-color 0.25s ease, transform 0.25s ease;
+}
+main .bg-surface.rounded-xl:hover { border-color: rgba(124, 140, 255, 0.45); }
+
+.glow-title { background: linear-gradient(100deg, #f3f1ea 30%, #f5b041 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  .rise > * { animation: none; }
+  main .bg-surface.rounded-xl { transition: none; }
 }

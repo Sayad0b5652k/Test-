@@ -308,7 +308,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
   return (
     <div className="flex flex-col gap-4">
       {/* Batch Voice Bar */}
-      <div className="rounded-xl border border-zinc-200/90 bg-white p-4">
+      <div className="rounded-xl border border-zinc-200/90 bg-surface p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <p className="text-xs font-semibold text-zinc-900">Voiceover Controls</p>
@@ -319,9 +319,9 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
           <button
             type="button"
             onClick={onJumpToTeleprompter}
-            className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-100 whitespace-nowrap shrink-0"
+            className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-100 whitespace-nowrap shrink-0"
           >
-            <Mic className="h-3.5 w-3.5 text-[#1E3A8A]" />
+            <Mic className="h-3.5 w-3.5 text-accent" />
             Record My Voice
           </button>
         </div>
@@ -334,7 +334,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               onChangeTtsVoice(e.target.value as TtsVoiceName);
             }}
             aria-label="Select AI narrator voice"
-            className="min-w-[180px] flex-1 rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-[#1E3A8A]"
+            className="min-w-[180px] flex-1 rounded-lg border border-zinc-200 bg-panel px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-accent"
           >
             <optgroup label="Free Unlimited Neural Voices (Recommended)">
               {FREE_NEURAL_VOICES.map((v) => (
@@ -356,15 +356,15 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
             type="button"
             onClick={handlePreviewSelectedVoice}
             disabled={previewBusy}
-            className="flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+            className="flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-surface px-3 py-2 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0"
             title="Listen to selected voice sample"
           >
             {previewBusy ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1E3A8A]" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
             ) : previewPlaying ? (
               <Square className="h-3 w-3 fill-zinc-800 text-zinc-800" />
             ) : (
-              <Volume2 className="h-3.5 w-3.5 text-[#1E3A8A]" />
+              <Volume2 className="h-3.5 w-3.5 text-accent" />
             )}
             {previewPlaying ? 'Stop' : 'Preview'}
           </button>
@@ -373,7 +373,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
             type="button"
             onClick={handleGenerateAll}
             disabled={Boolean(ttsBatchProgress) || Boolean(ttsBusySceneId)}
-            className="flex items-center gap-1.5 rounded-lg bg-[#1E3A8A] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#172E6E] disabled:opacity-50 whitespace-nowrap shrink-0"
+            className="flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             {ttsBatchProgress ? (
               <>
@@ -395,7 +395,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
       </div>
 
       {/* Scene Timeline Rail */}
-      <div className="rounded-xl border border-zinc-200/90 bg-white p-4">
+      <div className="rounded-xl border border-zinc-200/90 bg-surface p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-semibold text-zinc-800">
             Scenes ({project.scenes.length})
@@ -411,7 +411,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               {autoPhotosBusy ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
               ) : (
-                <Images className="h-3 w-3 text-[#1E3A8A]" />
+                <Images className="h-3 w-3 text-accent" />
               )}
               Auto Photos
             </button>
@@ -427,13 +427,13 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               type="button"
               onClick={onExpandChapters}
               disabled={isExpanding}
-              className="flex items-center gap-1 rounded-md bg-[#F2EFE9] px-2.5 py-1 text-xs font-medium text-zinc-800 hover:bg-[#E7E2D8] disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="flex items-center gap-1 rounded-md bg-panel-2 px-2.5 py-1 text-xs font-medium text-zinc-800 hover:bg-panel-2 disabled:opacity-50 whitespace-nowrap shrink-0"
               title="Append 4 deeper follow-up chapters using AI"
             >
               {isExpanding ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
               ) : (
-                <Sparkles className="h-3 w-3 text-[#1E3A8A]" />
+                <Sparkles className="h-3 w-3 text-accent" />
               )}
               +4 AI Chapters
             </button>
@@ -464,8 +464,8 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                 onClick={() => onSelectSceneIndex(idx)}
                 className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left transition-colors ${
                   active
-                    ? 'border-[#1E3A8A] bg-[#EEF2FF]'
-                    : 'border-zinc-200/70 bg-[#FAF8F5] hover:bg-zinc-100/80'
+                    ? 'border-accent bg-selected'
+                    : 'border-zinc-200/70 bg-panel hover:bg-zinc-100/80'
                 }`}
               >
                 <div className="min-w-0 flex-1">
@@ -505,7 +505,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
       </div>
 
       {/* Active Scene Editor */}
-      <div className="rounded-xl border border-zinc-200/90 bg-white p-4">
+      <div className="rounded-xl border border-zinc-200/90 bg-surface p-4">
         <div className="flex items-center justify-between gap-2 border-b border-zinc-200/70 pb-3">
           <span className="text-xs font-semibold text-zinc-900">
             Edit Scene {selectedSceneIndex + 1}
@@ -515,7 +515,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               type="button"
               onClick={handleGenerateOne}
               disabled={isBusyThis || Boolean(ttsBatchProgress)}
-              className="flex items-center gap-1.5 rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="flex items-center gap-1.5 rounded-md bg-ink px-3 py-1.5 text-xs font-medium text-white hover:bg-ink-2 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               {isBusyThis ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -547,7 +547,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                 type="text"
                 value={scene.chapterTitle}
                 onChange={(e) => onUpdateScene(scene.id, { chapterTitle: e.target.value })}
-                className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-[#1E3A8A]"
+                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
               />
             </div>
             <div>
@@ -559,7 +559,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                 onChange={(e) =>
                   onUpdateScene(scene.id, { visualType: e.target.value as SceneVisualType })
                 }
-                className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-[#1E3A8A]"
+                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
               >
                 {VISUAL_TYPE_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -578,7 +578,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               rows={3}
               value={scene.narration}
               onChange={(e) => onUpdateScene(scene.id, { narration: e.target.value })}
-              className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-2 text-xs leading-relaxed text-zinc-900 outline-none focus:border-[#1E3A8A]"
+              className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-2 text-xs leading-relaxed text-zinc-900 outline-none focus:border-accent"
             />
             {voiceOutdated && (
               <p className="mt-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-800">
@@ -604,12 +604,12 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                   },
                 })
               }
-              className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-2 text-xs leading-relaxed text-zinc-900 outline-none focus:border-[#1E3A8A]"
+              className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-2 text-xs leading-relaxed text-zinc-900 outline-none focus:border-accent"
             />
           </div>
 
           {/* Scene Media & News Clipping Attachment */}
-          <div className="rounded-lg border border-zinc-200/80 bg-[#FAF8F5] p-3">
+          <div className="rounded-lg border border-zinc-200/80 bg-panel p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-semibold text-zinc-800">
                 Scene Photo / News Clipping (Zero Overlap)
@@ -638,13 +638,13 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                     visualData: { ...scene.visualData, imageQuery: e.target.value },
                   })
                 }
-                className="min-w-[160px] flex-1 rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-[#1E3A8A]"
+                className="min-w-[160px] flex-1 rounded-md border border-zinc-200 bg-surface px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
               />
             </div>
 
             <div className="mt-2 flex flex-wrap gap-2">
-              <label className="flex cursor-pointer items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-50 whitespace-nowrap shrink-0">
-                <ImagePlus className="h-3.5 w-3.5 text-[#1E3A8A]" />
+              <label className="flex cursor-pointer items-center gap-1.5 rounded-md border border-zinc-300 bg-surface px-2.5 py-1.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-50 whitespace-nowrap shrink-0">
+                <ImagePlus className="h-3.5 w-3.5 text-accent" />
                 Upload Clipping
                 <input
                   type="file"
@@ -658,12 +658,12 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                 type="button"
                 disabled={mediaBusy !== null}
                 onClick={handleFetchWikimediaPhoto}
-                className="flex items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                className="flex items-center gap-1.5 rounded-md border border-zinc-300 bg-surface px-2.5 py-1.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 {mediaBusy === 'wiki' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
-                  <Search className="h-3.5 w-3.5 text-[#1E3A8A]" />
+                  <Search className="h-3.5 w-3.5 text-accent" />
                 )}
                 Free Real Photo
               </button>
@@ -672,12 +672,12 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                 type="button"
                 disabled={mediaBusy !== null}
                 onClick={handleGenerateCloudflareImage}
-                className="flex items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                className="flex items-center gap-1.5 rounded-md border border-zinc-300 bg-surface px-2.5 py-1.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 {mediaBusy === 'cf' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
-                  <Wand2 className="h-3.5 w-3.5 text-[#1E3A8A]" />
+                  <Wand2 className="h-3.5 w-3.5 text-accent" />
                 )}
                 Cloudflare AI Image
               </button>
@@ -717,7 +717,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                     },
                   })
                 }
-                className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-[#1E3A8A]"
+                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
               >
                 {Object.values(VECTOR_PRESETS).map((preset) => (
                   <option key={preset.id} value={preset.id}>
@@ -742,7 +742,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                     visualData: { ...scene.visualData, quote: e.target.value },
                   })
                 }
-                className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-[#1E3A8A]"
+                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
               />
               <input
                 type="text"
@@ -753,7 +753,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                     visualData: { ...scene.visualData, highlightPhrase: e.target.value },
                   })
                 }
-                className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-[#1E3A8A]"
+                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
               />
             </div>
           )}
@@ -769,7 +769,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                     visualData: { ...scene.visualData, headline: e.target.value },
                   })
                 }
-                className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-[#1E3A8A]"
+                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
               />
               <input
                 type="text"
@@ -780,7 +780,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                     visualData: { ...scene.visualData, statNumber: e.target.value },
                   })
                 }
-                className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-[#1E3A8A]"
+                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
               />
             </div>
           )}
@@ -802,7 +802,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                       .slice(0, 4),
                   })
                 }
-                className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-[#1E3A8A]"
+                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
               />
             </div>
             <div>
@@ -814,7 +814,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                 value={scene.sourceCitation || ''}
                 placeholder="e.g. Source: NCERT / ECI"
                 onChange={(e) => onUpdateScene(scene.id, { sourceCitation: e.target.value })}
-                className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-[#1E3A8A]"
+                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
               />
             </div>
           </div>

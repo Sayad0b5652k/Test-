@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   AspectRatio,
   SceneAudioAsset,
@@ -481,66 +482,75 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#FAF8F5] text-zinc-900">
-      {/* Strict 3-Zone Top Header Bar */}
-      <header className="sticky top-0 z-30 border-b border-zinc-200/90 bg-[#FAF8F5]/95 backdrop-blur-xs">
-        <div className="mx-auto flex max-w-[1380px] items-center justify-between gap-8 px-5 py-3.5 sm:px-8">
-          {/* Zone 1: Wordmark */}
+    <div className="min-h-screen text-zinc-900">
+      {/* Header: wordmark, numbered steps (Create -> Studio -> Teleprompter -> Export), one main action */}
+      <header className="sticky top-0 z-30 border-b border-white/[0.07] bg-[#0f1424]/80 backdrop-blur-md">
+        <div className="mx-auto flex max-w-[1380px] items-center justify-between gap-6 px-5 py-3 sm:px-8">
           <button
             type="button"
             onClick={() => setActiveTab('studio')}
-            className="font-editorial text-xl font-semibold tracking-tight text-zinc-900 whitespace-nowrap shrink-0"
+            className="flex shrink-0 items-center gap-2.5 whitespace-nowrap"
           >
-            Varnan Studio
+            <span className="font-editorial grid h-8 w-8 place-items-center rounded-lg bg-saffron text-base font-bold text-[#1a1204] shadow-[0_0_18px_-2px_rgba(245,176,65,0.55)]">
+              V
+            </span>
+            <span className="font-editorial text-xl font-semibold tracking-tight text-zinc-900">
+              Varnan Studio
+            </span>
           </button>
 
-          {/* Zone 2: Clean Single-Line Nav Links */}
-          <nav className="hidden items-center gap-7 md:flex">
-            {navItems.map((item) => {
+          <nav className="hidden items-center gap-1 rounded-full border border-white/[0.07] bg-white/[0.03] p-1 md:flex">
+            {navItems.map((item, i) => {
               const active = activeTab === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`border-b-2 pb-0.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'border-[#1E3A8A] text-zinc-900'
-                      : 'border-transparent text-zinc-500 hover:text-zinc-900'
+                  className={`relative flex items-center gap-2 rounded-full px-4 py-1.5 text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    active ? 'text-white' : 'text-zinc-500 hover:text-zinc-900'
                   }`}
                 >
-                  {item.label}
+                  {active && (
+                    <motion.span
+                      layoutId="nav-pill"
+                      className="absolute inset-0 rounded-full bg-accent shadow-[0_6px_20px_-6px_rgba(107,123,255,0.8)]"
+                      transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                    />
+                  )}
+                  <span
+                    className={`font-mono-nums relative text-[11px] ${active ? 'text-white/80' : 'text-zinc-400'}`}
+                  >
+                    {i + 1}
+                  </span>
+                  <span className="relative">{item.label}</span>
                 </button>
               );
             })}
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
-          <div className="flex items-center shrink-0">
-            <button
-              type="button"
-              onClick={() => setActiveTab('export')}
-              className="rounded-lg bg-zinc-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-zinc-800 whitespace-nowrap shrink-0"
-            >
-              Export MP4
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('export')}
+            className="shrink-0 whitespace-nowrap rounded-full bg-saffron px-4 py-2 text-xs font-bold text-[#1a1204] shadow-[0_8px_22px_-8px_rgba(245,176,65,0.7)] transition-transform hover:-translate-y-0.5"
+          >
+            Export MP4
+          </button>
         </div>
 
-        {/* Compact Mobile Navigation Row */}
-        <nav className="flex items-center justify-around border-t border-zinc-200/70 px-3 py-2 md:hidden">
-          {navItems.map((item) => {
+        <nav className="flex items-center justify-around border-t border-white/[0.07] px-3 py-2 md:hidden">
+          {navItems.map((item, i) => {
             const active = activeTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`rounded-md px-3 py-1 text-xs font-medium whitespace-nowrap shrink-0 ${
-                  active ? 'bg-zinc-900 text-white' : 'text-zinc-600'
+                className={`rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap shrink-0 ${
+                  active ? 'bg-accent text-white' : 'text-zinc-600'
                 }`}
               >
-                {item.label}
+                {i + 1} {item.label}
               </button>
             );
           })}
@@ -549,6 +559,7 @@ export default function App() {
 
       {/* Main Workspace */}
       <main className="mx-auto max-w-[1380px] px-4 py-6 sm:px-8 sm:py-8">
+        <div key={activeTab} className="rise">
         {activeTab === 'create' && (
           <CreateProjectPanel
             onProjectCreated={handleProjectCreated}
@@ -557,26 +568,29 @@ export default function App() {
         )}
 
         {activeTab === 'studio' && (
-          <div className="flex flex-col gap-6">
-            {/* Editorial Project Header */}
-            <div className="flex flex-wrap items-end justify-between gap-4 border-b border-zinc-200/80 pb-4">
-              <div>
-                <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
-                  <span>{project.niche === 'political' ? 'Political Explainer' : 'Study Lesson'}</span>
+          <div className="rise flex flex-col gap-6">
+            {/* Project banner */}
+            <div className="relative flex flex-wrap items-end justify-between gap-4 overflow-hidden rounded-2xl border border-white/[0.08] bg-gradient-to-r from-[#1c2550] via-[#1a2140] to-[#241d3d] px-6 py-5">
+              <div className="pointer-events-none absolute -right-10 -top-16 h-52 w-52 rounded-full bg-saffron/25 blur-3xl" />
+              <div className="relative">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-500">
+                  <span className="text-saffron">
+                    {project.niche === 'political' ? 'Political Explainer' : 'Study Lesson'}
+                  </span>
                   <span aria-hidden="true">·</span>
                   <span>{project.scenes.length} Scenes</span>
                   <span aria-hidden="true">·</span>
                   <span>{project.aspectRatio}</span>
                 </div>
-                <h1 className="font-editorial mt-1 text-2xl font-semibold tracking-tight text-zinc-900 sm:text-3xl">
-                  {project.title}
+                <h1 className="font-editorial mt-1.5 text-2xl font-semibold tracking-tight sm:text-3xl">
+                  <span className="glow-title">{project.title}</span>
                 </h1>
               </div>
 
               <button
                 type="button"
                 onClick={() => setActiveTab('create')}
-                className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 whitespace-nowrap shrink-0"
+                className="relative rounded-full border border-white/15 bg-white/[0.06] px-4 py-2 text-xs font-medium text-zinc-800 transition-colors hover:bg-white/[0.12] whitespace-nowrap shrink-0"
               >
                 New Topic / Script
               </button>
@@ -657,6 +671,7 @@ export default function App() {
             }
           />
         )}
+        </div>
       </main>
     </div>
   );

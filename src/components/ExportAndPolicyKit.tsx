@@ -283,10 +283,10 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       {/* Left: Crash-Free Video Export & Chapter Splitter */}
       <div className="flex flex-col gap-5 lg:col-span-7">
-        <div className="rounded-xl border border-zinc-200/90 bg-white p-6">
+        <div className="rounded-xl border border-zinc-200/90 bg-surface p-6">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-200/70 pb-4">
             <div>
-              <p className="text-xs font-medium text-[#1E3A8A]">
+              <p className="text-xs font-medium text-accent">
                 Zero-Crash Video Renderer
               </p>
               <h2 className="font-editorial mt-1 text-2xl font-semibold text-zinc-900">
@@ -310,8 +310,8 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
                 onClick={() => setQualityMode('safe_mobile')}
                 className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
                   qualityMode === 'safe_mobile'
-                    ? 'border-[#1E3A8A] bg-[#EEF2FF]'
-                    : 'border-zinc-200 bg-[#FAF8F5] hover:bg-zinc-100'
+                    ? 'border-accent bg-selected'
+                    : 'border-zinc-200 bg-panel hover:bg-zinc-100'
                 }`}
               >
                 <p className="text-xs font-semibold text-zinc-900">
@@ -328,8 +328,8 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
                 onClick={() => setQualityMode('desktop_mp4')}
                 className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors disabled:opacity-50 ${
                   qualityMode === 'desktop_mp4'
-                    ? 'border-[#1E3A8A] bg-[#EEF2FF]'
-                    : 'border-zinc-200 bg-[#FAF8F5] hover:bg-zinc-100'
+                    ? 'border-accent bg-selected'
+                    : 'border-zinc-200 bg-panel hover:bg-zinc-100'
                 }`}
               >
                 <p className="text-xs font-semibold text-zinc-900">
@@ -354,8 +354,8 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
                 onClick={() => setSelectedPart('test1')}
                 className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   selectedPart === 'test1'
-                    ? 'border-[#1E3A8A] bg-[#EEF2FF] text-[#1E3A8A]'
-                    : 'border-zinc-200 bg-[#FAF8F5] text-zinc-700 hover:bg-zinc-100'
+                    ? 'border-accent bg-selected text-accent'
+                    : 'border-zinc-200 bg-panel text-zinc-700 hover:bg-zinc-100'
                 }`}
               >
                 Quick Test (Scene 1)
@@ -367,8 +367,8 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
                 onClick={() => setSelectedPart('all')}
                 className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   selectedPart === 'all'
-                    ? 'border-[#1E3A8A] bg-[#EEF2FF] text-[#1E3A8A]'
-                    : 'border-zinc-200 bg-[#FAF8F5] text-zinc-700 hover:bg-zinc-100'
+                    ? 'border-accent bg-selected text-accent'
+                    : 'border-zinc-200 bg-panel text-zinc-700 hover:bg-zinc-100'
                 }`}
               >
                 Full Video ({project.scenes.length} Scenes)
@@ -383,8 +383,8 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
                     onClick={() => setSelectedPart(idx)}
                     className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                       selectedPart === idx
-                        ? 'border-[#1E3A8A] bg-[#EEF2FF] text-[#1E3A8A]'
-                        : 'border-zinc-200 bg-[#FAF8F5] text-zinc-700 hover:bg-zinc-100'
+                        ? 'border-accent bg-selected text-accent'
+                        : 'border-zinc-200 bg-panel text-zinc-700 hover:bg-zinc-100'
                     }`}
                   >
                     {part.label}
@@ -394,7 +394,7 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
           </div>
 
           {/* Render Action */}
-          <div className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-[#FAF8F5] p-4">
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-panel p-4">
             <div>
               <p className="text-xs font-semibold text-zinc-900">
                 Selected Output: {activeRange.endIdx - activeRange.startIdx + 1} Scene(s)
@@ -409,7 +409,7 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
               <button
                 type="button"
                 onClick={() => abortRef.current?.abort()}
-                className="flex items-center gap-2 rounded-lg border border-red-200 bg-white px-4 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 whitespace-nowrap shrink-0"
+                className="flex items-center gap-2 rounded-lg border border-red-200 bg-surface px-4 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 whitespace-nowrap shrink-0"
               >
                 <XCircle className="h-4 w-4" />
                 Cancel Render
@@ -418,7 +418,7 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
               <button
                 type="button"
                 onClick={handleStartExport}
-                className="flex items-center gap-2 rounded-lg bg-[#1E3A8A] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#172E6E] whitespace-nowrap shrink-0"
+                className="flex items-center gap-2 rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-accent-hover whitespace-nowrap shrink-0"
               >
                 <Film className="h-4 w-4" />
                 Render Video
@@ -439,10 +439,10 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
           )}
 
           {progress && (
-            <div className="mt-4 rounded-lg border border-zinc-200 bg-white p-4">
+            <div className="mt-4 rounded-lg border border-zinc-200 bg-surface p-4">
               <div className="flex items-center justify-between text-xs font-medium text-zinc-800">
                 <span className="flex items-center gap-2">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1E3A8A]" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
                   {progress.phase === 'preparing'
                     ? 'Preparing scene images...'
                     : progress.phase === 'mixing_audio'
@@ -451,13 +451,13 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
                         ? 'Finalizing Video File...'
                         : `Rendering Frame ${progress.currentFrame} of ${progress.totalFrames}`}
                 </span>
-                <span className="font-mono-nums font-semibold text-[#1E3A8A]">
+                <span className="font-mono-nums font-semibold text-accent">
                   {progress.percent}%
                 </span>
               </div>
               <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-zinc-200">
                 <div
-                  className="h-full bg-[#1E3A8A] transition-all duration-150"
+                  className="h-full bg-accent transition-all duration-150"
                   style={{ width: `${progress.percent}%` }}
                 />
               </div>
@@ -481,14 +481,14 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowVideoPreview((v) => !v)}
-                    className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50"
+                    className="rounded-lg border border-zinc-300 bg-surface px-3 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50"
                   >
                     {showVideoPreview ? 'Hide Player' : 'Preview File'}
                   </button>
                   <a
                     href={downloadResult.url}
                     download={downloadResult.filename}
-                    className="flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-zinc-800"
+                    className="flex items-center gap-1.5 rounded-lg bg-ink px-3.5 py-2 text-xs font-semibold text-white hover:bg-ink-2"
                   >
                     <Download className="h-3.5 w-3.5" />
                     Save Video
@@ -507,9 +507,9 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
         </div>
 
         {/* 3 Viral Hooks Switcher */}
-        <div className="rounded-xl border border-zinc-200/90 bg-white p-6">
+        <div className="rounded-xl border border-zinc-200/90 bg-surface p-6">
           <div className="flex items-center gap-2 border-b border-zinc-200/70 pb-3">
-            <Sparkles className="h-4 w-4 text-[#1E3A8A]" />
+            <Sparkles className="h-4 w-4 text-accent" />
             <h3 className="text-sm font-semibold text-zinc-900">
               High-Retention Opening Hooks (First 5 Seconds)
             </h3>
@@ -518,10 +518,10 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
             {project.viralHooks.map((hook, i) => (
               <div
                 key={hook.angle}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200/80 bg-[#FAF8F5] p-3.5"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200/80 bg-panel p-3.5"
               >
                 <div className="min-w-0 flex-1">
-                  <p className="text-[11px] font-semibold text-[#1E3A8A]">{hook.angle}</p>
+                  <p className="text-[11px] font-semibold text-accent">{hook.angle}</p>
                   <p className="mt-1 text-xs leading-relaxed text-zinc-800">{hook.text}</p>
                 </div>
                 <button
@@ -530,7 +530,7 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
                     onApplyHookToSceneOne(hook.text);
                     setAppliedHookIdx(i);
                   }}
-                  className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50 whitespace-nowrap shrink-0"
+                  className="rounded-md border border-zinc-300 bg-surface px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50 whitespace-nowrap shrink-0"
                 >
                   {appliedHookIdx === i ? 'Applied to Scene 1' : 'Use in Scene 1'}
                 </button>
@@ -542,7 +542,7 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
 
       {/* Right: Downloadable Thumbnail Studio & YouTube Policy Checklist */}
       <div className="flex flex-col gap-5 lg:col-span-5">
-        <div className="rounded-xl border border-zinc-200/90 bg-white p-6">
+        <div className="rounded-xl border border-zinc-200/90 bg-surface p-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-xs font-medium text-zinc-500">CTR & Packaging</p>
@@ -553,7 +553,7 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
             <button
               type="button"
               onClick={handleDownloadThumbnailPng}
-              className="flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-zinc-800 whitespace-nowrap shrink-0"
+              className="flex items-center gap-1.5 rounded-lg bg-ink px-3 py-1.5 text-xs font-semibold text-white hover:bg-ink-2 whitespace-nowrap shrink-0"
             >
               <Download className="h-3.5 w-3.5" />
               Save PNG
@@ -588,18 +588,18 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
               type="button"
               disabled={thumbBusy}
               onClick={handleGenerateCloudflareThumb}
-              className="flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-[#FAF8F5] px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-100 disabled:opacity-50"
+              className="flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-panel px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-100 disabled:opacity-50"
             >
               {thumbBusy ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Wand2 className="h-3.5 w-3.5 text-[#1E3A8A]" />
+                <Wand2 className="h-3.5 w-3.5 text-accent" />
               )}
               Cloudflare AI Background
             </button>
 
-            <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-300 bg-[#FAF8F5] px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-100">
-              <ImagePlus className="h-3.5 w-3.5 text-[#1E3A8A]" />
+            <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-300 bg-panel px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-100">
+              <ImagePlus className="h-3.5 w-3.5 text-accent" />
               Upload BG
               <input
                 type="file"
@@ -640,9 +640,9 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
           </dl>
         </div>
 
-        <div className="rounded-xl border border-zinc-200/90 bg-white p-6">
+        <div className="rounded-xl border border-zinc-200/90 bg-surface p-6">
           <div className="flex items-center gap-2 border-b border-zinc-200/70 pb-3">
-            <ShieldCheck className="h-4 w-4 text-[#1E3A8A]" />
+            <ShieldCheck className="h-4 w-4 text-accent" />
             <h3 className="text-sm font-semibold text-zinc-900">
               YouTube Policy & Monetization Check
             </h3>
@@ -668,7 +668,7 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
           <ul className="mt-4 flex flex-col gap-2.5 text-xs leading-relaxed text-zinc-600">
             {project.policyGuide.monetizationSafetyNotes.map((note, idx) => (
               <li key={idx} className="flex items-start gap-2">
-                <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[#1E3A8A]" />
+                <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
                 <span>{note}</span>
               </li>
             ))}
@@ -676,7 +676,7 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
         </div>
 
         {photoCredits.length > 0 && (
-          <div className="rounded-xl border border-zinc-200/90 bg-white p-5">
+          <div className="rounded-xl border border-zinc-200/90 bg-surface p-5">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-zinc-900">
                 Photo credits for your description
@@ -693,7 +693,7 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
             <p className="mt-1 text-[11px] text-zinc-500">
               Wikimedia Commons photos need credit. Paste this in your video description.
             </p>
-            <pre className="mt-3 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-[#FAF8F5] p-3 text-[11px] leading-relaxed text-zinc-700">
+            <pre className="mt-3 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-panel p-3 text-[11px] leading-relaxed text-zinc-700">
               {creditsText}
             </pre>
           </div>
