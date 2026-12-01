@@ -95,7 +95,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
     <div className="mx-auto max-w-4xl">
       <div className="mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-zinc-200/80 pb-6">
         <div>
-          <p className="text-xs font-medium tracking-wide text-accent">
+          <p className="text-xs font-medium tracking-wide text-[#1E3A8A]">
             Storyboard & Visual Planner
           </p>
           <h1 className="font-editorial mt-1.5 text-3xl font-semibold tracking-tight text-zinc-900 sm:text-4xl">
@@ -111,14 +111,14 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
           <button
             type="button"
             onClick={() => onLoadSample('political')}
-            className="rounded-lg border border-zinc-200 bg-surface px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0"
+            className="rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0"
           >
             Load Political Sample
           </button>
           <button
             type="button"
             onClick={() => onLoadSample('study')}
-            className="rounded-lg border border-zinc-200 bg-surface px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0"
+            className="rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0"
           >
             Load Study Sample
           </button>
@@ -127,16 +127,16 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
 
       <form
         onSubmit={handleSubmit}
-        className="rounded-2xl border border-zinc-200/90 bg-surface p-6 shadow-xs sm:p-8"
+        className="rounded-2xl border border-zinc-200/90 bg-white p-6 shadow-xs sm:p-8"
       >
         {/* Mode Switch */}
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1 rounded-lg bg-panel-2 p-1">
+          <div className="flex items-center gap-1 rounded-lg bg-[#EFECE6] p-1">
             <button
               type="button"
               onClick={() => setMode('topic')}
               className={`flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                mode === 'topic' ? 'bg-surface text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900'
+                mode === 'topic' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900'
               }`}
             >
               <BookOpen className="h-3.5 w-3.5" />
@@ -146,7 +146,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
               type="button"
               onClick={() => setMode('script')}
               className={`flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                mode === 'script' ? 'bg-surface text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900'
+                mode === 'script' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900'
               }`}
             >
               <FileText className="h-3.5 w-3.5" />
@@ -171,7 +171,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
               ? 'Example: Delimitation Commission 2026 in India — why Lok Sabha seats might change...'
               : 'Paste your full Hindi, Hinglish, or English YouTube script here...'
           }
-          className="w-full rounded-xl border border-zinc-200 bg-panel p-4 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 outline-none focus:border-accent"
+          className="w-full rounded-xl border border-zinc-200 bg-[#FAF8F5] p-4 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 outline-none focus:border-[#1E3A8A]"
         />
 
         {/* Quick Topic Prompts */}
@@ -187,7 +187,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
                   setNiche(item.niche);
                   setVisualStyle(item.style);
                 }}
-                className="rounded-md border border-zinc-200/80 bg-panel px-2.5 py-1 text-xs text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-panel-2"
+                className="rounded-md border border-zinc-200/80 bg-[#FAF8F5] px-2.5 py-1 text-xs text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-[#EFECE6]"
               >
                 {item.label}
               </button>
@@ -202,7 +202,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             <label className="mb-1.5 block text-xs font-medium text-zinc-700">
               Channel Niche
             </label>
-            <div className="grid grid-cols-2 gap-1 rounded-lg bg-panel-2 p-1">
+            <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#EFECE6] p-1">
               <button
                 type="button"
                 onClick={() => {
@@ -210,7 +210,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
                   setVisualStyle('documentary');
                 }}
                 className={`flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition-colors ${
-                  niche === 'political' ? 'bg-surface text-zinc-900 shadow-xs' : 'text-zinc-600'
+                  niche === 'political' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
                 }`}
               >
                 <Landmark className="h-3.5 w-3.5" />
@@ -223,7 +223,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
                   setVisualStyle('whiteboard');
                 }}
                 className={`flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition-colors ${
-                  niche === 'study' ? 'bg-surface text-zinc-900 shadow-xs' : 'text-zinc-600'
+                  niche === 'study' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
                 }`}
               >
                 <BookOpen className="h-3.5 w-3.5" />
@@ -240,7 +240,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             <select
               value={visualStyle}
               onChange={(e) => setVisualStyle(e.target.value as VisualStyle)}
-              className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-accent"
+              className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-[#1E3A8A]"
             >
               <option value="documentary">Documentary Motion (Vox / Editorial)</option>
               <option value="whiteboard">Whiteboard 2.0 (3-Ink Hand Sketch)</option>
@@ -259,7 +259,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
                 setAspectRatio(r);
                 if (r === '9:16') setTargetLength('short');
               }}
-              className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-accent"
+              className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-[#1E3A8A]"
             >
               <option value="16:9">16:9 YouTube Landscape (1280×720)</option>
               <option value="9:16">9:16 YouTube Shorts (720×1280)</option>
@@ -274,7 +274,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             <select
               value={targetLength}
               onChange={(e) => setTargetLength(e.target.value as VideoLengthPreset)}
-              className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-accent"
+              className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-[#1E3A8A]"
             >
               <option value="short">Shorts (45–60 sec · 5–6 scenes)</option>
               <option value="medium">Standard Explainer (2–4 min · 8–10 scenes)</option>
@@ -290,7 +290,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             <select
               value={language}
               onChange={(e) => setLanguage(e.target.value as ScriptLanguage)}
-              className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-accent"
+              className="w-full rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-[#1E3A8A]"
             >
               <option value="hinglish">Hinglish (Devanagari Voice + English Screen)</option>
               <option value="hindi">Pure Hindi (Devanagari)</option>
@@ -303,7 +303,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             <button
               type="submit"
               disabled={loading}
-              className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#1E3A8A] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#172E6E] disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               {loading ? (
                 <>
@@ -326,7 +326,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             <button
               type="submit"
               disabled={loading}
-              className="rounded-md border border-red-300 bg-surface px-3 py-1 font-semibold text-red-700 hover:bg-red-50 whitespace-nowrap shrink-0"
+              className="rounded-md border border-red-300 bg-white px-3 py-1 font-semibold text-red-700 hover:bg-red-50 whitespace-nowrap shrink-0"
             >
               Try Again
             </button>

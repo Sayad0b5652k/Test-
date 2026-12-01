@@ -289,13 +289,13 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
     <div className="flex flex-col gap-3">
       {/* Top Stage Bar: Style & Ratio Switchers */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/80 pb-3">
-        <div className="flex items-center gap-1 rounded-lg bg-panel-2 p-1">
+        <div className="flex items-center gap-1 rounded-lg bg-[#EFECE6] p-1">
           <button
             type="button"
             onClick={() => onUpdateProjectStyle('documentary')}
             className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
               project.visualStyle === 'documentary'
-                ? 'bg-surface text-zinc-900 shadow-xs'
+                ? 'bg-white text-zinc-900 shadow-xs'
                 : 'text-zinc-600 hover:text-zinc-900'
             }`}
           >
@@ -306,7 +306,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
             onClick={() => onUpdateProjectStyle('whiteboard')}
             className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
               project.visualStyle === 'whiteboard'
-                ? 'bg-surface text-zinc-900 shadow-xs'
+                ? 'bg-white text-zinc-900 shadow-xs'
                 : 'text-zinc-600 hover:text-zinc-900'
             }`}
           >
@@ -315,13 +315,13 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1 rounded-lg bg-panel-2 p-1">
+          <div className="flex items-center gap-1 rounded-lg bg-[#EFECE6] p-1">
             <button
               type="button"
               onClick={() => onUpdateAspectRatio('16:9')}
               className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                 project.aspectRatio === '16:9'
-                  ? 'bg-surface text-zinc-900 shadow-xs'
+                  ? 'bg-white text-zinc-900 shadow-xs'
                   : 'text-zinc-600 hover:text-zinc-900'
               }`}
             >
@@ -332,7 +332,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
               onClick={() => onUpdateAspectRatio('9:16')}
               className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                 project.aspectRatio === '9:16'
-                  ? 'bg-surface text-zinc-900 shadow-xs'
+                  ? 'bg-white text-zinc-900 shadow-xs'
                   : 'text-zinc-600 hover:text-zinc-900'
               }`}
             >
@@ -343,7 +343,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
       </div>
 
       {/* Main Canvas Stage */}
-      <div className="flex items-center justify-center rounded-xl border border-zinc-200/90 bg-panel-2 p-3 sm:p-4">
+      <div className="flex items-center justify-center rounded-xl border border-zinc-200/90 bg-[#E8E4DC] p-3 sm:p-4">
         <canvas
           ref={canvasRef}
           className={`rounded-lg shadow-sm transition-all duration-200 ${
@@ -355,7 +355,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
       </div>
 
       {/* Transport & Overlay Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200/80 bg-surface px-4 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200/80 bg-white px-4 py-2.5">
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -373,7 +373,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
           <button
             type="button"
             onClick={() => setIsPlaying((p) => !p)}
-            className="flex h-9 items-center gap-2 rounded-lg bg-ink px-4 text-xs font-semibold text-white transition-colors hover:bg-ink-2 whitespace-nowrap shrink-0"
+            className="flex h-9 items-center gap-2 rounded-lg bg-zinc-900 px-4 text-xs font-semibold text-white transition-colors hover:bg-zinc-800 whitespace-nowrap shrink-0"
           >
             {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
             {isPlaying ? 'Pause' : 'Play Preview'}
@@ -442,7 +442,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
               type="checkbox"
               checked={settings.showCaptions}
               onChange={() => onToggleSetting('showCaptions')}
-              className="h-3.5 w-3.5 rounded accent-accent"
+              className="h-3.5 w-3.5 rounded accent-[#1E3A8A]"
             />
             <span>Kinetic Captions</span>
           </label>
@@ -451,7 +451,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
               type="checkbox"
               checked={settings.showSourceTags}
               onChange={() => onToggleSetting('showSourceTags')}
-              className="h-3.5 w-3.5 rounded accent-accent"
+              className="h-3.5 w-3.5 rounded accent-[#1E3A8A]"
             />
             <span>Source Citations</span>
           </label>
@@ -461,7 +461,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
                 type="checkbox"
                 checked={settings.showHandInWhiteboard}
                 onChange={() => onToggleSetting('showHandInWhiteboard')}
-                className="h-3.5 w-3.5 rounded accent-accent"
+                className="h-3.5 w-3.5 rounded accent-[#1E3A8A]"
               />
               <span>Drawing Hand</span>
             </label>
