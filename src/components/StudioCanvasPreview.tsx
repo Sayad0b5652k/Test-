@@ -289,7 +289,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
     <div className="flex flex-col gap-3">
       {/* Top Stage Bar: Style & Ratio Switchers */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/80 pb-3">
-        <div className="flex items-center gap-1 rounded-lg bg-[#EFECE6] p-1">
+        <div className="flex items-center gap-1 rounded-lg bg-panel-2 p-1">
           <button
             type="button"
             onClick={() => onUpdateProjectStyle('documentary')}
@@ -315,7 +315,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1 rounded-lg bg-[#EFECE6] p-1">
+          <div className="flex items-center gap-1 rounded-lg bg-panel-2 p-1">
             <button
               type="button"
               onClick={() => onUpdateAspectRatio('16:9')}
@@ -343,7 +343,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
       </div>
 
       {/* Main Canvas Stage */}
-      <div className="flex items-center justify-center rounded-xl border border-zinc-200/90 bg-[#E8E4DC] p-3 sm:p-4">
+      <div className="flex items-center justify-center rounded-xl border border-zinc-200/90 bg-panel-2 p-3 sm:p-4">
         <canvas
           ref={canvasRef}
           className={`rounded-lg shadow-sm transition-all duration-200 ${
@@ -442,7 +442,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
               type="checkbox"
               checked={settings.showCaptions}
               onChange={() => onToggleSetting('showCaptions')}
-              className="h-3.5 w-3.5 rounded accent-[#1E3A8A]"
+              className="h-3.5 w-3.5 rounded accent-accent"
             />
             <span>Kinetic Captions</span>
           </label>
@@ -451,7 +451,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
               type="checkbox"
               checked={settings.showSourceTags}
               onChange={() => onToggleSetting('showSourceTags')}
-              className="h-3.5 w-3.5 rounded accent-[#1E3A8A]"
+              className="h-3.5 w-3.5 rounded accent-accent"
             />
             <span>Source Citations</span>
           </label>
@@ -461,7 +461,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
                 type="checkbox"
                 checked={settings.showHandInWhiteboard}
                 onChange={() => onToggleSetting('showHandInWhiteboard')}
-                className="h-3.5 w-3.5 rounded accent-[#1E3A8A]"
+                className="h-3.5 w-3.5 rounded accent-accent"
               />
               <span>Drawing Hand</span>
             </label>

@@ -1,9 +1,49 @@
 @import "tailwindcss";
 
+/* Niche-aware light theme. Political = warm paper + indigo + saffron; Study = mint whiteboard + green + coral.
+   Components use the tokens below, so the whole app re-colours when the project niche changes. */
+@theme inline {
+  --color-accent: var(--a1);
+  --color-accent-hover: var(--a1h);
+  --color-selected: var(--a1s);
+  --color-panel: var(--inner);
+  --color-panel-2: var(--chip);
+  --color-action: var(--a2);
+  --color-action-ink: var(--a2ink);
+}
+
+:root,
+:root[data-niche="political"] {
+  --page: #f7f2e8;
+  --inner: #fbf8f1;
+  --chip: #efe8d8;
+  --line: #e6dfcf;
+  --a1: #2f3f8f;
+  --a1h: #243279;
+  --a1s: #e4e8fb;
+  --a2: #f2a93b;
+  --a2d: #c9821c;
+  --a2ink: #2a1a00;
+  --dots: rgba(47, 63, 143, 0.06);
+}
+:root[data-niche="study"] {
+  --page: #f1f6f4;
+  --inner: #f6faf8;
+  --chip: #e3eeea;
+  --line: #d8e6e1;
+  --a1: #17806d;
+  --a1h: #106656;
+  --a1s: #dcf2ec;
+  --a2: #ff6b57;
+  --a2d: #c9453a;
+  --a2ink: #ffffff;
+  --dots: rgba(23, 128, 109, 0.07);
+}
+
 @layer base {
   :root {
-    --bg-paper: #faf8f5;
-    --bg-rail: #f2efe9;
+    --bg-paper: var(--page);
+    --bg-rail: var(--chip);
     --bg-surface: #ffffff;
     --ink-primary: #18181b;
     --ink-secondary: #52525b;
@@ -24,6 +64,9 @@
     margin: 0;
     min-height: 100vh;
     background-color: var(--bg-paper);
+    background-image: radial-gradient(circle at 1px 1px, var(--dots) 1px, transparent 0);
+    background-size: 24px 24px;
+    transition: background-color 0.4s ease;
   }
 }
 
@@ -76,3 +119,19 @@ input[type="range"].studio-slider::-webkit-slider-thumb {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(24, 24, 27, 0.28);
 }
+
+/* Tactile action button + gentle entrance (both respect reduced motion) */
+.btn-action {
+  background: var(--a2);
+  color: var(--a2ink);
+  box-shadow: 0 4px 0 -1px var(--a2d), 0 12px 18px -12px var(--a2d);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.btn-action:hover { transform: translateY(-1px); }
+.btn-action:active { transform: translateY(2px); box-shadow: 0 1px 0 -1px var(--a2d); }
+
+@keyframes rise-in { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+.rise > * { animation: rise-in 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.rise > *:nth-child(2) { animation-delay: 0.06s; }
+.rise > *:nth-child(3) { animation-delay: 0.12s; }
+@media (prefers-reduced-motion: reduce) { .rise > * { animation: none; } .btn-action { transition: none; } }
