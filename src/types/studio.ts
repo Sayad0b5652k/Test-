@@ -94,6 +94,8 @@ export interface StoryboardScene {
   /** Same-origin base64 data URL (uploaded news clipping, Wikimedia photo, or Cloudflare AI image) */
   imageDataUrl?: string;
   imageCredit?: string;
+  /** Page where the photo came from (Wikimedia Commons file page), for the credits list */
+  imageSourceUrl?: string;
 }
 
 export interface ViralHookOption {

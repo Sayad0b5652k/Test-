@@ -8,6 +8,7 @@ import { SceneAudioAsset, TtsVoiceName } from '../types/studio';
 
 const DB_NAME = 'varnan_studio_audio_v1';
 const STORE = 'scene_audio';
+const BGM_STORE = 'custom_bgm';
 
 export interface StoredSceneAudio {
   key: string;
@@ -26,10 +27,13 @@ function openDb(): Promise<IDBDatabase> {
       reject(new Error('IndexedDB not available'));
       return;
     }
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(DB_NAME, 2);
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(STORE)) {
         req.result.createObjectStore(STORE, { keyPath: 'key' });
+      }
+      if (!req.result.objectStoreNames.contains(BGM_STORE)) {
+        req.result.createObjectStore(BGM_STORE);
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -108,5 +112,32 @@ export async function pruneAudioExcept(projectId: string): Promise<void> {
     db.close();
   } catch {
     // ignore
+  }
+}
+
+/** The user's custom background music file (one slot, shared by all projects). */
+export async function saveCustomBgm(file: Blob, name: string): Promise<void> {
+  try {
+    const db = await openDb();
+    const tx = db.transaction(BGM_STORE, 'readwrite');
+    await requestToPromise(tx.objectStore(BGM_STORE).put({ blob: file, name }, 'current'));
+    db.close();
+  } catch {
+    // storage blocked or full: BGM still works until the page is reloaded
+  }
+}
+
+export async function loadCustomBgm(): Promise<{ blob: Blob; name: string } | null> {
+  try {
+    const db = await openDb();
+    const rec = await requestToPromise(
+      db.transaction(BGM_STORE, 'readonly').objectStore(BGM_STORE).get('current') as IDBRequest<
+        { blob: Blob; name: string } | undefined
+      >
+    );
+    db.close();
+    return rec ?? null;
+  } catch {
+    return null;
   }
 }

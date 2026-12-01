@@ -1,3 +1,4 @@
+import { saveCustomBgm } from '../audio/audioStore';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Mic,
@@ -486,6 +487,7 @@ export const TeleprompterStudio: React.FC<TeleprompterStudioProps> = ({
                   if (!f) return;
                   try {
                     const buf = await decodeBlobAudio(f);
+                    void saveCustomBgm(f, f.name);
                     onUpdateSettings({
                       customBgmBuffer: buf,
                       customBgmName: f.name,

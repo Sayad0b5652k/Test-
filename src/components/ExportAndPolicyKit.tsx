@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Copy,
   Download,
   Film,
   ImagePlus,
@@ -248,6 +249,32 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+  };
+
+  const photoCredits = useMemo(
+    () =>
+      project.scenes
+        .map((sc, i) => ({ sc, i }))
+        .filter(({ sc }) => sc.imageDataUrl && sc.imageCredit?.startsWith('Photo:'))
+        .map(({ sc, i }) => ({
+          scene: i + 1,
+          credit: sc.imageCredit as string,
+          url: sc.imageSourceUrl,
+        })),
+    [project.scenes]
+  );
+  const creditsText = photoCredits
+    .map((c) => `Scene ${c.scene} - ${c.credit}${c.url ? ` (${c.url})` : ''}`)
+    .join('\n');
+  const [creditsCopied, setCreditsCopied] = useState(false);
+  const copyCredits = async () => {
+    try {
+      await navigator.clipboard.writeText(creditsText);
+      setCreditsCopied(true);
+      setTimeout(() => setCreditsCopied(false), 2000);
+    } catch {
+      setCreditsCopied(false);
+    }
   };
 
   const voicedCount = project.scenes.filter((s) => Boolean(audioAssets[s.id])).length;
@@ -647,6 +674,30 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
             ))}
           </ul>
         </div>
+
+        {photoCredits.length > 0 && (
+          <div className="rounded-xl border border-zinc-200/90 bg-white p-5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-zinc-900">
+                Photo credits for your description
+              </h3>
+              <button
+                type="button"
+                onClick={copyCredits}
+                className="flex items-center gap-1 rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50"
+              >
+                <Copy className="h-3 w-3" />
+                {creditsCopied ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <p className="mt-1 text-[11px] text-zinc-500">
+              Wikimedia Commons photos need credit. Paste this in your video description.
+            </p>
+            <pre className="mt-3 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-[#FAF8F5] p-3 text-[11px] leading-relaxed text-zinc-700">
+              {creditsText}
+            </pre>
+          </div>
+        )}
       </div>
     </div>
   );

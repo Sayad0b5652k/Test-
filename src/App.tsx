@@ -26,6 +26,7 @@ import {
 } from './audio/voiceStudio';
 import {
   deleteSceneAudio,
+  loadCustomBgm,
   loadProjectAudio,
   pruneAudioExcept,
   saveSceneAudio,
@@ -34,6 +35,7 @@ import {
 type StudioTab = 'create' | 'studio' | 'teleprompter' | 'export';
 
 const STORAGE_KEY = 'varnan_studio_active_project_v1';
+const SETTINGS_KEY = 'varnan_studio_settings_v1';
 
 const DEFAULT_AUDIO_SETTINGS: StudioAudioSettings = {
   voiceEnhanceEnabled: true,
@@ -69,7 +71,56 @@ export default function App() {
 
   const [selectedSceneIndex, setSelectedSceneIndex] = useState(0);
   const [audioAssets, setAudioAssets] = useState<Record<string, SceneAudioAsset>>({});
-  const [settings, setSettings] = useState<StudioAudioSettings>(DEFAULT_AUDIO_SETTINGS);
+  const [settings, setSettings] = useState<StudioAudioSettings>(() => {
+    try {
+      const saved = localStorage.getItem(SETTINGS_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<StudioAudioSettings>;
+        // Only take known simple fields; the BGM audio itself lives in IndexedDB.
+        const merged: StudioAudioSettings = { ...DEFAULT_AUDIO_SETTINGS };
+        for (const k of Object.keys(DEFAULT_AUDIO_SETTINGS) as (keyof StudioAudioSettings)[]) {
+          if (k === 'customBgmBuffer' || k === 'customBgmName') continue;
+          const v = parsed[k];
+          if (typeof v === typeof DEFAULT_AUDIO_SETTINGS[k]) {
+            (merged as unknown as Record<string, unknown>)[k] = v;
+          }
+        }
+        return merged;
+      }
+    } catch {
+      // ignore bad saved settings
+    }
+    return DEFAULT_AUDIO_SETTINGS;
+  });
+
+  useEffect(() => {
+    try {
+      const { customBgmBuffer: _buf, ...plain } = settings;
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(plain));
+    } catch {
+      // storage full or blocked
+    }
+  }, [settings]);
+
+  // Bring back the custom BGM file after a page reload.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const rec = await loadCustomBgm();
+      if (!rec || cancelled) return;
+      try {
+        const buf = await decodeBlobAudio(rec.blob);
+        if (!cancelled) {
+          setSettings((s) => (s.customBgmBuffer ? s : { ...s, customBgmBuffer: buf, customBgmName: rec.name }));
+        }
+      } catch {
+        // saved file could not be decoded; ignore
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [selectedTtsVoice, setSelectedTtsVoice] = useState<TtsVoiceName>('hi-IN-MadhurNeural');
   const [ttsBusySceneId, setTtsBusySceneId] = useState<string | null>(null);
   const [ttsBatchProgress, setTtsBatchProgress] = useState<{
@@ -285,6 +336,7 @@ export default function App() {
             handleUpdateScene(sc.id, {
               imageDataUrl: data.dataUrl,
               imageCredit: data.credit || 'Photo: Wikipedia / Wikimedia',
+              imageSourceUrl: typeof data.sourceUrl === 'string' ? data.sourceUrl : undefined,
             });
             added += 1;
           }
@@ -349,6 +401,9 @@ export default function App() {
       };
       setAudioAssets((prev) => ({ ...prev, [scene.id]: asset }));
       saveSceneAudio(project.id, asset);
+      if (typeof data.fallbackNote === 'string' && data.fallbackNote) {
+        setInspectorNotice({ kind: 'info', text: data.fallbackNote });
+      }
     } finally {
       setTtsBusySceneId(null);
     }

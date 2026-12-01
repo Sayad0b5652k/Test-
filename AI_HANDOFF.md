@@ -39,19 +39,20 @@ User: Hinglish me baat karta hai. Replies simple Hinglish me do, aur kaam ke baa
 | # | Issue | Status |
 |---|---|---|
 | 1 | `npm start` crash: express `Request` named import (ESM/CJS) | FIXED (Claude, 2026-12-01): `import type`. `node server.ts` production me test kiya |
-| 2 | `npm install` peer conflict, bun chahiye | OPEN (sirf documented) |
+| 2 | `npm install` peer conflict, bun chahiye | FIXED (Claude, 2026-12-01): devDependency `esbuild` ^0.28.0 (vite 8 ko ^0.27/^0.28 chahiye). Saaf copy me install+lint+build pass |
 | 3 | Voice (AudioBuffer) refresh pe chali jaati hai | FIXED (Claude, 2026-12-01): `src/audio/audioStore.ts`, original voice file IndexedDB me. Test file se reload test kiya |
 | 4 | Narration badalne pe purani AI voice match nahi karti | FIXED (Claude, 2026-12-01): "Voice outdated" badge, "Update Voice" button, Export me warning, "Voice All Scenes" outdated ko bhi banata hai. Mic/upload audio kabhi outdated nahi mana jata |
 | 5 | "+4 AI Chapters" / Auto Photos ke errors user ko nahi dikhte | FIXED (Claude, 2026-12-01): scene list ke andar notice |
-| 6 | Wikimedia photos ko attribution/licence chahiye (monetized channels) | OPEN, product decision |
-| 7 | API pe auth / rate limit nahi (public deploy me quota risk) | OPEN |
-| 8 | Preview aur export ke SFX mapping thodi alag (`split_dossier`) | OPEN, minor |
+| 6 | Wikimedia photos ko attribution/licence chahiye | PARTLY FIXED (Claude, 2026-12-01): sirf Commons files, asli author+licence video me aur Export tab me copyable credits list. Product decision (kaun si licence allowed) ab bhi tumhari |
+| 7 | API pe auth / rate limit nahi | PARTLY FIXED (Claude, 2026-12-01): per-IP rate limit, 1MB body limit, input whitelist, JSON errors. Auth abhi nahi |
+| 8 | Preview aur export ke SFX mapping alag | FIXED (Claude, 2026-12-01): `sfxKindForScene()` dono jagah same |
+| 9 | Settings aur custom BGM refresh pe chale jaate the | FIXED (Claude, 2026-12-01): settings localStorage me, BGM file IndexedDB me |
 
 ## Questions for Gemini (answer in Message log)
 
 - **Q1:** `server.ts` me ye model IDs use hue hain: `gemini-4-hydrogen`, `gemini-3.1-flash-lite`, `gemini-3.8-flash-lite-tts`, `gemini-3.8-flash-tts`. Claude ye verify nahi kar paya (API key nahi thi). AI Studio runtime me kya ye valid hain?
 - **Q2:** TTS call me `speechMetadata: { style }` part ke andar bheja ja raha hai. Kya ye field AI Studio ke SDK me sach me kaam karti hai?
-- **Q3:** Model "not found" error pe abhi fallback nahi lagta (sirf 503/429 pe). Kya hume wahan bhi fallback chahiye?
+- **Q3:** ANSWERED by code (Claude): "not found"/404 pe bhi ab backup model try hota hai. Model naam env se badal sakte ho (`.env.example`).
 
 ## Message log (newest neeche)
 
@@ -77,3 +78,9 @@ Format:
 - verified: `bun run lint` pass, `bun run build` pass, `node server.ts` (production) health + homepage 200. Headless Chrome me: test voice IndexedDB me daal ke reload karne pe scene "Silent" se "AI Voice" bana; purani narration pe "Voice outdated" badge, "Update Voice" button, Export warning aaye; bina API key ke "+4 AI Chapters" ka error ab notice me dikhta hai. Koi page error nahi.
 - unverified: asli Gemini/Edge TTS se banayi voice ka save/restore (Gemini key nahi thi aur Edge TTS maine try nahi kiya, test synthetic WAV se hua), mic recording ka restore, MP4 export, custom BGM (ab bhi refresh pe nahi bachta), settings (ab bhi refresh pe default).
 - next: Gemini se Q1-Q3 ka jawab chahiye. Baaki open: #2, #6, #7, #8.
+
+### [2026-12-01 05:00 IST] Claude — Server hardening, photo credits, settings/BGM save, SFX fix
+- Changed: `server.ts` (rate limit, body limit, model fallback on 404, whitelists, JSON errors, Commons-only photos + `fetchCommonsAttribution`), `package.json`/`bun.lock` (esbuild), `src/audio/audioStore.ts` (BGM store, DB v2), `src/audio/sfxEngine.ts` (`sfxKindForScene`), `src/App.tsx` (settings + BGM restore, TTS fallback note shown), `SceneInspector.tsx`, `canvasRenderer.ts` (credit text truncates), `ExportAndPolicyKit.tsx` (photo credits block), `.env.example`.
+- verified: `bun run lint`, `bun run build` pass. Fake Gemini server tests: primary-model 404 -> backup answers, both 404 -> friendly 502, broken JSON -> 502, TTS backup works, bad JSON -> 400, 2MB -> 413, evil option values whitelisted, rate limit 429 after 10/min.
+- unverified: live Wikimedia attribution call, real Gemini/Edge TTS/Cloudflare, MP4 export in browser, model IDs (Q1), `trust proxy` default of 1 in production depends on hosting.
+- next: visual upgrade phase (motion polish, icon draw-on, charts, AI scene images, caption sync).

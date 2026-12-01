@@ -21,7 +21,7 @@ import {
   renderSceneFrame,
 } from '../engine/canvasRenderer';
 import { getSharedAudioContext } from '../audio/voiceStudio';
-import { getDocumentaryAmbientLoop, getSfxBuffer } from '../audio/sfxEngine';
+import { getDocumentaryAmbientLoop, getSfxBuffer, sfxKindForScene } from '../audio/sfxEngine';
 
 interface StudioCanvasPreviewProps {
   project: StoryboardProject;
@@ -120,12 +120,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
     }
 
     if (settings.sfxEnabled && settings.sfxVolume > 0.01) {
-      const kind =
-        scene.visualType === 'highlighter_quote'
-          ? 'marker'
-          : scene.visualType === 'comparison' || scene.visualType === 'timeline'
-            ? 'whoosh'
-            : 'pop';
+      const kind = sfxKindForScene(scene.visualType);
       getSfxBuffer(kind, ctx.sampleRate)
         .then((sfxBuf) => {
           if (!playStateRef.current.playing || muted) return;

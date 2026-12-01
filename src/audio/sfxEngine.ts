@@ -1,5 +1,12 @@
 export type SfxKind = 'pop' | 'marker' | 'whoosh' | 'tick';
 
+/** One mapping used by BOTH live preview and MP4 export, so what you hear is what you get. */
+export function sfxKindForScene(visualType: string): SfxKind {
+  if (visualType === 'highlighter_quote' || visualType === 'news_clipping') return 'marker';
+  if (visualType === 'comparison' || visualType === 'timeline' || visualType === 'split_dossier') return 'whoosh';
+  return 'pop';
+}
+
 const sfxCache = new Map<SfxKind, AudioBuffer>();
 
 /**

@@ -557,11 +557,15 @@ export function renderSceneFrame(
       drawCoverImage(ctx, attachedImg, mediaX + 8, mediaY + 8, mediaW - 16, mediaH - 42, 6, progress);
       ctx.font = `500 12px "JetBrains Mono", monospace`;
       ctx.fillStyle = inkMuted;
-      ctx.fillText(
-        scene.imageCredit || vData.imageQuery || 'Editorial Visual',
-        mediaX + 14,
-        mediaY + mediaH - 12
-      );
+      let creditText = scene.imageCredit || vData.imageQuery || 'Editorial Visual';
+      const maxCreditW = mediaW - 28;
+      if (ctx.measureText(creditText).width > maxCreditW) {
+        while (creditText.length > 1 && ctx.measureText(creditText + '…').width > maxCreditW) {
+          creditText = creditText.slice(0, -1);
+        }
+        creditText = creditText.trimEnd() + '…';
+      }
+      ctx.fillText(creditText, mediaX + 14, mediaY + mediaH - 12);
     } else {
       // Fallback curated vector + clean editorial frame when no photo is attached yet
       const strokes = getSampledStrokes(vData.vectorPreset || 'scales', vData.customSvgPaths);

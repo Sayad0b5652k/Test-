@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
@@ -12,7 +12,81 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-app.use(express.json({ limit: '4mb' }));
+app.disable('x-powered-by');
+
+// Behind a hosting proxy (Cloud Run, Render, etc.) the real visitor IP is in X-Forwarded-For.
+// Without this, every visitor would share one rate-limit bucket. Override with TRUST_PROXY=0/1/2 or an IP list.
+{
+  const raw = process.env.TRUST_PROXY?.trim();
+  if (raw !== undefined && raw !== '') {
+    app.set('trust proxy', /^\d+$/.test(raw) ? Number(raw) : raw);
+  } else if (process.env.NODE_ENV === 'production') {
+    app.set('trust proxy', 1);
+  }
+}
+
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+// Largest legitimate request is a 25,000-character script, so 1mb is plenty.
+app.use(express.json({ limit: '1mb' }));
+
+/**
+ * Small in-memory rate limiter (per visitor IP, fixed window).
+ * Protects the Gemini / Cloudflare quota if the app is deployed publicly.
+ * It resets when the server restarts, which is fine for a single-instance app.
+ */
+function createRateLimiter(max: number, windowMs = 60_000) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  setInterval(() => {
+    const now = Date.now();
+    for (const [key, bucket] of hits) {
+      if (bucket.resetAt <= now) hits.delete(key);
+    }
+  }, windowMs).unref();
+
+  return (req: Request, res: Response, next: NextFunction) => {
+    const key = req.ip || 'unknown';
+    const now = Date.now();
+    let bucket = hits.get(key);
+    if (!bucket || bucket.resetAt <= now) {
+      bucket = { count: 0, resetAt: now + windowMs };
+      hits.set(key, bucket);
+    }
+    bucket.count += 1;
+    if (bucket.count > max) {
+      const waitSec = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(waitSec));
+      return res.status(429).json({
+        error: `Too many requests. Please wait about ${waitSec} seconds and try again.`,
+      });
+    }
+    next();
+  };
+}
+
+// Limits are per minute per IP. TTS and photo search are higher because "Voice All Scenes"
+// and "Auto Photos" send one request per scene.
+app.use('/api/storyboard', createRateLimiter(10));
+app.use('/api/tts', createRateLimiter(40));
+app.use('/api/media/search-photo', createRateLimiter(40));
+app.use('/api/media/generate-image', createRateLimiter(15));
+
+// Model names can be changed from environment variables without touching the code.
+const MODELS = {
+  textPrimary: process.env.GEMINI_TEXT_MODEL?.trim() || 'gemini-4-hydrogen',
+  textFallback: process.env.GEMINI_TEXT_FALLBACK_MODEL?.trim() || 'gemini-3.1-flash-lite',
+  ttsPrimary: process.env.GEMINI_TTS_MODEL?.trim() || 'gemini-3.8-flash-lite-tts',
+  ttsFallback: process.env.GEMINI_TTS_FALLBACK_MODEL?.trim() || 'gemini-3.8-flash-tts',
+};
+
+/** Returns `value` only if it is one of the allowed options, otherwise the default. */
+function pick<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return typeof value === 'string' && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
+}
 
 let geminiKeyCursor = 0;
 
@@ -84,6 +158,65 @@ function isTransientBusyError(err: unknown): boolean {
     lower.includes('econnreset') ||
     lower.includes('timeout')
   );
+}
+
+/** True when the model name is wrong, retired, or not allowed for this call (so another model should be tried). */
+function isModelUnavailableError(err: unknown): boolean {
+  const { message, status } = extractCleanErrorMessage(err);
+  const lower = message.toLowerCase();
+  return (
+    status === 404 ||
+    lower.includes('is not found') ||
+    lower.includes('not_found') ||
+    lower.includes('is not supported for') ||
+    lower.includes('no longer available') ||
+    lower.includes('model not found')
+  );
+}
+
+/** Busy / rate-limited OR model unavailable: in both cases the next model or backup provider may still work. */
+function shouldTryNextModel(err: unknown): boolean {
+  return isTransientBusyError(err) || isModelUnavailableError(err);
+}
+
+/** Removes API keys / tokens from text before it is logged or sent to the browser. */
+function redactSecrets(text: string): string {
+  let out = text
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[redacted]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]');
+  const secrets = [
+    ...getGeminiKeys(),
+    process.env.GROQ_API_KEY,
+    process.env.OPENROUTER_API_KEY,
+    process.env.CLOUDFLARE_API_TOKEN,
+  ];
+  for (const secret of secrets) {
+    const s = secret?.trim();
+    if (s && s.length > 8) out = out.split(s).join('[redacted]');
+  }
+  return out;
+}
+
+class UnreadableAiResponseError extends Error {
+  constructor() {
+    super('AI returned an unreadable response.');
+    this.name = 'UnreadableAiResponseError';
+  }
+}
+
+function parseModelJson(rawText: string): any {
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    throw new UnreadableAiResponseError();
+  }
+}
+
+/** Generic JSON error for routes that do not go through the Gemini error handler. */
+function sendServerError(res: Response, err: unknown, fallbackMessage: string) {
+  const raw = err instanceof Error ? err.message : '';
+  console.error(`[server] ${fallbackMessage}`, redactSecrets(raw));
+  return res.status(500).json({ error: redactSecrets(raw).slice(0, 300) || fallbackMessage });
 }
 
 async function runWithRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
@@ -298,8 +431,23 @@ async function generateJsonWithFallbackProviders(
 }
 
 function handleGeminiError(err: unknown, res: Response) {
-  const { message, status } = extractCleanErrorMessage(err);
+  if (err instanceof UnreadableAiResponseError) {
+    return res.status(502).json({
+      error: 'The AI sent back an unreadable answer. Please tap Retry.',
+    });
+  }
+
+  const { message: rawMessage, status } = extractCleanErrorMessage(err);
+  const message = redactSecrets(rawMessage).slice(0, 400);
   const lower = message.toLowerCase();
+  console.error('[server] AI request failed:', message);
+
+  if (isModelUnavailableError(err) && status !== 429 && status !== 503) {
+    return res.status(502).json({
+      error:
+        'The configured AI model is not available right now. Set GEMINI_TEXT_MODEL / GEMINI_TTS_MODEL to a valid model name, or add a backup provider key (GROQ_API_KEY, OPENROUTER_API_KEY or Cloudflare).',
+    });
+  }
 
   if (lower.includes('403') || lower.includes('permission_denied') || lower.includes('api_key_invalid')) {
     return res.status(403).json({
@@ -536,15 +684,15 @@ function normalizeSceneRecord(
 
 app.post('/api/storyboard/generate', async (req: Request, res: Response) => {
   try {
-    const {
-      mode = 'topic',
-      inputText,
-      visualStyle = 'documentary',
-      aspectRatio = '16:9',
-      targetLength = 'medium',
-      language = 'hinglish',
-      niche = 'political',
-    } = req.body ?? {};
+    const body = req.body ?? {};
+    const inputText: unknown = body.inputText;
+    // Options are checked against allowed values so nothing unexpected is pasted into the AI prompt.
+    const mode = pick(body.mode, ['topic', 'script'] as const, 'topic');
+    const visualStyle = pick(body.visualStyle, ['documentary', 'whiteboard'] as const, 'documentary');
+    const aspectRatio = pick(body.aspectRatio, ['16:9', '9:16'] as const, '16:9');
+    const targetLength = pick(body.targetLength, ['short', 'medium', 'long'] as const, 'medium');
+    const language = pick(body.language, ['hinglish', 'hindi', 'english'] as const, 'hinglish');
+    const niche = pick(body.niche, ['political', 'study'] as const, 'political');
 
     if (typeof inputText !== 'string' || inputText.trim().length < 3) {
       return res.status(400).json({ error: 'Please enter a topic or script (at least 3 characters).' });
@@ -617,7 +765,7 @@ ${inputText.trim()}
       try {
         response = await runAcrossGeminiKeys(undefined, (ai) =>
           ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
+            model: MODELS.textPrimary,
             contents: prompt,
             config: {
               systemInstruction,
@@ -628,10 +776,10 @@ ${inputText.trim()}
           })
         );
       } catch (primaryErr) {
-        if (isTransientBusyError(primaryErr)) {
+        if (shouldTryNextModel(primaryErr)) {
           response = await runAcrossGeminiKeys(undefined, (ai) =>
             ai.models.generateContent({
-              model: 'gemini-3.1-flash-lite',
+              model: MODELS.textFallback,
               contents: prompt,
               config: {
                 systemInstruction,
@@ -646,7 +794,7 @@ ${inputText.trim()}
       }
       rawText = (response.text ?? '{}').trim();
     } catch (geminiErr) {
-      if (isTransientBusyError(geminiErr)) {
+      if (shouldTryNextModel(geminiErr)) {
         const backupJson = await generateJsonWithFallbackProviders(
           systemInstruction,
           `${prompt}\nReturn JSON with keys: title, viralHooks (3 items with angle,text), thumbnail ({headlineText,subText,visualConcept,colorTip}), policyGuide ({disclosureRecommended,recommendedCategory,monetizationSafetyNotes}), and scenes (array).`
@@ -658,7 +806,7 @@ ${inputText.trim()}
       }
     }
 
-    const parsed = JSON.parse(rawText);
+    const parsed = parseModelJson(rawText);
     const topicFallback = inputText.replace(/[^\x20-\x7E]/g, ' ').trim() || 'documentary analysis';
 
     const scenes = Array.isArray(parsed.scenes)
@@ -700,12 +848,18 @@ ${inputText.trim()}
 
 app.post('/api/storyboard/expand', async (req: Request, res: Response) => {
   try {
-    const { title, existingChapters = [], visualStyle = 'documentary', language = 'hinglish', niche = 'political' } =
-      req.body ?? {};
+    const body = req.body ?? {};
+    const visualStyle = pick(body.visualStyle, ['documentary', 'whiteboard'] as const, 'documentary');
+    const language = pick(body.language, ['hinglish', 'hindi', 'english'] as const, 'hinglish');
+    const niche = pick(body.niche, ['political', 'study'] as const, 'political');
 
-    if (typeof title !== 'string' || !title.trim()) {
+    if (typeof body.title !== 'string' || !body.title.trim()) {
       return res.status(400).json({ error: 'Project title is required to expand chapters.' });
     }
+    const title: string = body.title.trim().slice(0, 200);
+    const existingChapters: string[] = Array.isArray(body.existingChapters)
+      ? body.existingChapters.slice(0, 40).map((c: unknown) => String(c).slice(0, 120))
+      : [];
 
     const expandSchema = {
       type: Type.OBJECT,
@@ -723,7 +877,7 @@ app.post('/api/storyboard/expand', async (req: Request, res: Response) => {
           : 'Narration in natural Devanagari Hinglish with English keywords.';
 
     const prompt = `Continue this YouTube ${niche} explainer video titled "${title}".
-Existing chapters already covered: ${Array.isArray(existingChapters) ? existingChapters.join(', ') : 'Intro'}.
+Existing chapters already covered: ${existingChapters.length > 0 ? existingChapters.join(', ') : 'Intro'}.
 Generate 4 deeper, non-repetitive follow-up scenes (next analytical points, counter-arguments, case study, or strong takeaway) in ${visualStyle} style.
 Every scene MUST populate headline, 3 analytical bulletPoints, and a 2-4 word English imageQuery.
 ${langRule}`;
@@ -734,7 +888,7 @@ ${langRule}`;
       try {
         response = await runAcrossGeminiKeys(undefined, (ai) =>
           ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
+            model: MODELS.textPrimary,
             contents: prompt,
             config: {
               responseMimeType: 'application/json',
@@ -744,10 +898,10 @@ ${langRule}`;
           })
         );
       } catch (primaryErr) {
-        if (isTransientBusyError(primaryErr)) {
+        if (shouldTryNextModel(primaryErr)) {
           response = await runAcrossGeminiKeys(undefined, (ai) =>
             ai.models.generateContent({
-              model: 'gemini-3.1-flash-lite',
+              model: MODELS.textFallback,
               contents: prompt,
               config: {
                 responseMimeType: 'application/json',
@@ -761,7 +915,7 @@ ${langRule}`;
       }
       rawText = (response.text ?? '{"scenes":[]}').trim();
     } catch (geminiErr) {
-      if (isTransientBusyError(geminiErr)) {
+      if (shouldTryNextModel(geminiErr)) {
         const backupJson = await generateJsonWithFallbackProviders(
           'Return valid JSON with key "scenes" containing 4 follow-up scene objects.',
           prompt
@@ -773,8 +927,9 @@ ${langRule}`;
       }
     }
 
-    const parsed = JSON.parse(rawText);
-    const startNum = Array.isArray(existingChapters) ? existingChapters.length : 0;
+    const parsed = parseModelJson(rawText);
+    // use the real chapter count (not the capped list) so new scene ids never collide with old ones
+    const startNum = Array.isArray(body.existingChapters) ? body.existingChapters.length : 0;
     const topicFallback = title.replace(/[^\x20-\x7E]/g, ' ').trim() || 'documentary explainer';
     const scenes = Array.isArray(parsed.scenes)
       ? parsed.scenes.map((scene: Record<string, unknown>, idx: number) =>
@@ -848,10 +1003,10 @@ app.post('/api/tts/generate', async (req: Request, res: Response) => {
     try {
       let response;
       try {
-        response = await runAcrossGeminiKeys('v1alpha', (ai) => callTts(ai, 'gemini-3.8-flash-lite-tts'), 1);
+        response = await runAcrossGeminiKeys('v1alpha', (ai) => callTts(ai, MODELS.ttsPrimary), 1);
       } catch (primaryErr) {
-        if (isTransientBusyError(primaryErr)) {
-          response = await runAcrossGeminiKeys('v1alpha', (ai) => callTts(ai, 'gemini-3.8-flash-tts'), 0);
+        if (shouldTryNextModel(primaryErr)) {
+          response = await runAcrossGeminiKeys('v1alpha', (ai) => callTts(ai, MODELS.ttsFallback), 0);
         } else {
           throw primaryErr;
         }
@@ -870,7 +1025,7 @@ app.post('/api/tts/generate', async (req: Request, res: Response) => {
         engine: 'gemini',
       });
     } catch (geminiErr) {
-      if (isTransientBusyError(geminiErr)) {
+      if (shouldTryNextModel(geminiErr)) {
         const backupVoice = pickBackupEdgeVoice(safeVoice, cleanText);
         const audioBase64 = await synthesizeEdgeTts(cleanText, backupVoice);
         return res.json({
@@ -878,7 +1033,7 @@ app.post('/api/tts/generate', async (req: Request, res: Response) => {
           mimeType: 'audio/mpeg',
           voiceName: backupVoice,
           engine: 'free_neural_backup',
-          fallbackNote: `Gemini rate limit hit — auto-switched to ${backupVoice}`,
+          fallbackNote: `Gemini voice is busy or unavailable, so the free voice ${backupVoice} was used instead.`,
         });
       }
       throw geminiErr;
@@ -888,8 +1043,73 @@ app.post('/api/tts/generate', async (req: Request, res: Response) => {
   }
 });
 
+const COMMONS_UPLOAD_PREFIX = 'https://upload.wikimedia.org/wikipedia/commons/';
+
+function stripHtml(value: string): string {
+  return value
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+interface PhotoAttribution {
+  credit: string;
+  author: string;
+  license: string;
+  sourceUrl: string;
+}
+
+/**
+ * Looks up the real author + licence of a Wikimedia Commons file, so the video can show proper credit.
+ * Returns null if the lookup fails (the caller then keeps a plain "Wikimedia Commons" credit).
+ */
+async function fetchCommonsAttribution(
+  imageUrl: string,
+  headers: Record<string, string>
+): Promise<PhotoAttribution | null> {
+  try {
+    if (!imageUrl.startsWith(COMMONS_UPLOAD_PREFIX)) return null;
+    // .../commons/thumb/a/ab/File_name.jpg/960px-File_name.jpg  or  .../commons/a/ab/File_name.jpg
+    const parts = imageUrl.slice(COMMONS_UPLOAD_PREFIX.length).split('?')[0].split('/');
+    const offset = parts[0] === 'thumb' ? 1 : 0;
+    const encodedName = parts[offset + 2];
+    if (!encodedName) return null;
+    const fileName = decodeURIComponent(encodedName).replace(/_/g, ' ');
+
+    const apiUrl =
+      'https://commons.wikimedia.org/w/api.php?action=query&prop=imageinfo&iiprop=extmetadata&format=json&titles=' +
+      encodeURIComponent(`File:${fileName}`);
+    const apiRes = await fetch(apiUrl, { headers });
+    if (!apiRes.ok) return null;
+    const json = (await apiRes.json()) as {
+      query?: { pages?: Record<string, { imageinfo?: { extmetadata?: Record<string, { value?: string }> }[] }> };
+    };
+    const meta = Object.values(json.query?.pages || {})[0]?.imageinfo?.[0]?.extmetadata;
+    if (!meta) return null;
+
+    const license = stripHtml(meta.LicenseShortName?.value || '') || 'Wikimedia Commons';
+    const author = stripHtml(meta.Artist?.value || '').slice(0, 60);
+    const credit = `Photo: ${[author, license, 'Wikimedia Commons'].filter(Boolean).join(' / ')}`;
+    return {
+      credit,
+      author,
+      license,
+      sourceUrl: `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(fileName.replace(/ /g, '_'))}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function isCleanPhotoCandidate(url: string, title: string): boolean {
-  if (!url.startsWith('https://upload.wikimedia.org/')) return false;
+  // Only Wikimedia COMMONS files: they are freely licensed. Pictures stored directly on Wikipedia
+  // (/wikipedia/en/...) are often "fair use" and must not be reused in monetized videos.
+  if (!url.startsWith(COMMONS_UPLOAD_PREFIX)) return false;
   const lower = `${url} ${title}`.toLowerCase();
   if (lower.includes('.svg')) return false;
   if (/(^|[_\s/-])(flag|emblem|coat_of_arms|seal_of|logo|icon|locator|signature|page_\d+|scan)([_\s./-]|$)/i.test(lower)) {
@@ -994,6 +1214,7 @@ app.post('/api/media/search-photo', async (req: Request, res: Response) => {
     }
 
     const chosen = ordered[offset % ordered.length];
+    const attribution = await fetchCommonsAttribution(chosen.thumbUrl, headers);
     const imgRes = await fetch(chosen.thumbUrl, { headers });
     if (!imgRes.ok) {
       return res.status(502).json({ error: 'Could not download Wikimedia photo.' });
@@ -1007,14 +1228,15 @@ app.post('/api/media/search-photo', async (req: Request, res: Response) => {
 
     res.json({
       dataUrl: `data:${contentType};base64,${buf.toString('base64')}`,
-      credit: chosen.credit,
+      credit: attribution?.credit || chosen.credit,
+      author: attribution?.author || '',
+      license: attribution?.license || '',
+      sourceUrl: attribution?.sourceUrl || '',
       title: chosen.title,
       totalMatches: ordered.length,
     });
   } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : 'Failed to fetch photo.',
-    });
+    sendServerError(res, err, 'Failed to fetch photo.');
   }
 });
 
@@ -1099,9 +1321,7 @@ app.post('/api/media/generate-image', async (req: Request, res: Response) => {
       credit: 'AI Illustration (Cloudflare AI)',
     });
   } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : 'Cloudflare image generation failed.',
-    });
+    sendServerError(res, err, 'Cloudflare image generation failed.');
   }
 });
 
@@ -1120,6 +1340,19 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
+  // Last line of defence: bad JSON, oversized bodies and unexpected errors answer with JSON, never an HTML error page.
+  app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) return;
+    if (err.type === 'entity.too.large') {
+      return res.status(413).json({ error: 'Request is too large.' });
+    }
+    if (err.type === 'entity.parse.failed' || err.status === 400) {
+      return res.status(400).json({ error: 'Request body is not valid JSON.' });
+    }
+    console.error('[server] Unexpected error:', redactSecrets(err.message || ''));
+    return res.status(500).json({ error: 'Something went wrong on the server. Please try again.' });
+  });
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Varnan Studio server running on http://0.0.0.0:${PORT}`);

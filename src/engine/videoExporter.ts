@@ -10,7 +10,7 @@ import {
   preloadSceneImages,
   renderSceneFrame,
 } from './canvasRenderer';
-import { getDocumentaryAmbientLoop, getSfxBuffer } from '../audio/sfxEngine';
+import { getDocumentaryAmbientLoop, getSfxBuffer, sfxKindForScene } from '../audio/sfxEngine';
 
 export type ExportQualityMode = 'safe_mobile' | 'desktop_mp4';
 
@@ -100,12 +100,8 @@ async function buildMasterAudioTrack(
 
     selectedScenes.forEach((s, i) => {
       const slot = timeline[i];
-      const kindBuf =
-        s.visualType === 'highlighter_quote' || s.visualType === 'news_clipping'
-          ? markerBuf
-          : s.visualType === 'comparison' || s.visualType === 'timeline' || s.visualType === 'split_dossier'
-            ? whooshBuf
-            : popBuf;
+      const kind = sfxKindForScene(s.visualType);
+      const kindBuf = kind === 'marker' ? markerBuf : kind === 'whoosh' ? whooshBuf : popBuf;
 
       const sfxSrc = offline.createBufferSource();
       sfxSrc.buffer = kindBuf;

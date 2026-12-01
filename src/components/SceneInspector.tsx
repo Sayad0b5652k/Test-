@@ -230,6 +230,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
       onUpdateScene(scene.id, {
         imageDataUrl: dataUrl,
         imageCredit: 'Source: Uploaded Clipping',
+        imageSourceUrl: undefined,
         visualType:
           scene.visualType === 'hook_title' || scene.visualType === 'vector_sketch'
             ? 'split_dossier'
@@ -260,6 +261,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
       onUpdateScene(scene.id, {
         imageDataUrl: data.dataUrl,
         imageCredit: data.credit || 'Photo: Wikipedia / Wikimedia',
+        imageSourceUrl: typeof data.sourceUrl === 'string' ? data.sourceUrl : undefined,
         visualType:
           scene.visualType === 'hook_title' || scene.visualType === 'vector_sketch'
             ? 'split_dossier'
@@ -290,6 +292,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
       onUpdateScene(scene.id, {
         imageDataUrl: data.dataUrl,
         imageCredit: data.credit || 'AI Illustration (Cloudflare Flux)',
+        imageSourceUrl: undefined,
         visualType:
           scene.visualType === 'hook_title' || scene.visualType === 'vector_sketch'
             ? 'split_dossier'
@@ -615,7 +618,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                 <button
                   type="button"
                   onClick={() =>
-                    onUpdateScene(scene.id, { imageDataUrl: undefined, imageCredit: undefined })
+                    onUpdateScene(scene.id, { imageDataUrl: undefined, imageCredit: undefined, imageSourceUrl: undefined })
                   }
                   className="flex items-center gap-1 text-[11px] font-medium text-red-600 hover:underline"
                 >
