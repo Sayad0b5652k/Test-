@@ -1,5 +1,8 @@
 export type VisualStyle = 'documentary' | 'whiteboard';
+export type VisualThemePreset = 'obsidian' | 'broadsheet' | 'crimson_slate' | 'emerald_ink';
+export type SceneBackdropMode = 'default' | 'photo_backdrop';
 export type AspectRatio = '16:9' | '9:16';
+export type ExportResolution = '720p' | '1080p' | '2160p';
 export type VideoLengthPreset = 'short' | 'medium' | 'long';
 export type ContentNiche = 'political' | 'study';
 export type ScriptLanguage = 'hinglish' | 'hindi' | 'english';
@@ -13,6 +16,8 @@ export type SceneVisualType =
   | 'bar_chart'
   | 'timeline'
   | 'comparison'
+  | 'india_map'
+  | 'flowchart'
   | 'vector_sketch';
 
 export type VectorPresetId =
@@ -40,7 +45,30 @@ export interface TimelineEvent {
   label: string;
 }
 
+export interface IndiaMapHighlight {
+  state: string;
+  value?: string;
+  color?: 'amber' | 'crimson' | 'blue' | 'emerald';
+}
+
+export interface IndiaMapPin {
+  label: string;
+  lon: number;
+  lat: number;
+  note?: string;
+}
+
+export interface FlowchartStep {
+  step: string;
+  detail?: string;
+  badge?: string;
+  tone?: 'neutral' | 'accent' | 'alert';
+}
+
 export interface SceneVisualData {
+  // Composition variety (Dhruv Rathee / Nitish Rajput full-bleed photo backdrop vs editorial card)
+  backdropMode?: SceneBackdropMode;
+
   // hook_title
   headline?: string;
   subheadline?: string;
@@ -72,6 +100,17 @@ export interface SceneVisualData {
   leftPoints?: string[];
   rightTitle?: string;
   rightPoints?: string[];
+  comparisonVerdict?: string;
+
+  // india_map
+  mapTitle?: string;
+  mapFocusRegion?: 'all' | 'north' | 'south' | 'west' | 'east' | 'northeast';
+  highlightedStates?: IndiaMapHighlight[];
+  mapPins?: IndiaMapPin[];
+
+  // flowchart
+  flowTitle?: string;
+  flowSteps?: FlowchartStep[];
 
   // vector_sketch
   sketchTitle?: string;
@@ -91,10 +130,10 @@ export interface StoryboardScene {
   sourceCitation?: string;
   visualType: SceneVisualType;
   visualData: SceneVisualData;
-  /** Same-origin base64 data URL (uploaded news clipping, Wikimedia photo, or Cloudflare AI image) */
+  /** Same-origin base64 data URL (uploaded news clipping, Wikimedia/Openverse photo, or Cloudflare AI image) */
   imageDataUrl?: string;
   imageCredit?: string;
-  /** Page where the photo came from (Wikimedia Commons file page), for the credits list */
+  /** Page where the photo came from (Wikimedia Commons / Openverse source link), for the credits list */
   imageSourceUrl?: string;
 }
 
@@ -123,6 +162,7 @@ export interface StoryboardProject {
   topic: string;
   niche: ContentNiche;
   visualStyle: VisualStyle;
+  visualTheme?: VisualThemePreset;
   aspectRatio: AspectRatio;
   language: ScriptLanguage;
   viralHooks: ViralHookOption[];
@@ -177,3 +217,22 @@ export interface StudioAudioSettings {
   customBgmBuffer?: AudioBuffer | null;
   customBgmName?: string;
 }
+
+export interface AiDirectorOperation {
+  op: 'update_scene' | 'add_scene' | 'delete_scene' | 'update_project_style';
+  sceneIndex?: number;
+  summary?: string;
+  fetchNewPhoto?: boolean;
+  generateAiImagePrompt?: string;
+  normalizedScene?: StoryboardScene;
+  visualTheme?: VisualThemePreset;
+  visualStyle?: VisualStyle;
+  aspectRatio?: AspectRatio;
+}
+
+export interface AiDirectorChatResponse {
+  assistantReply: string;
+  operations: AiDirectorOperation[];
+  researchedSources: { title: string; source: string }[];
+}
+

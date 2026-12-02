@@ -2,10 +2,25 @@ import rough from 'roughjs';
 import type { RoughCanvas } from 'roughjs/bin/canvas';
 import {
   AspectRatio,
+  ExportResolution,
   StoryboardScene,
   VisualStyle,
+  VisualThemePreset,
 } from '../types/studio';
 import { getSampledStrokes, SampledStroke } from './vectorLibrary';
+import {
+  INDIA_BOUNDS,
+  INDIA_STATES_GEO,
+  findIndiaState,
+  projectIndiaLonLat,
+} from './indiaMapData';
+
+export interface DecodedRasterImage {
+  naturalWidth?: number;
+  naturalHeight?: number;
+  width: number;
+  height: number;
+}
 
 export interface RenderFrameOptions {
   scene: StoryboardScene;
@@ -14,20 +29,34 @@ export interface RenderFrameOptions {
   /** Progress inside this scene: 0..1 */
   progress: number;
   visualStyle: VisualStyle;
+  visualTheme?: VisualThemePreset;
   aspectRatio: AspectRatio;
   showCaptions: boolean;
   showSourceTags: boolean;
   showHandInWhiteboard: boolean;
   projectTitle: string;
+  preloadedImages?: Map<string, DecodedRasterImage>;
 }
 
-const decodedImageCache = new Map<string, HTMLImageElement>();
+const decodedImageCache = new Map<string, HTMLImageElement | DecodedRasterImage>();
 
-export function getCachedImage(dataUrl?: string): HTMLImageElement | null {
+export function registerDecodedImage(url: string, img: DecodedRasterImage): void {
+  if (url) decodedImageCache.set(url, img);
+}
+
+export function getCachedImage(
+  dataUrl?: string,
+  preloaded?: Map<string, DecodedRasterImage>
+): (HTMLImageElement | DecodedRasterImage) | null {
   if (!dataUrl) return null;
+  const fromMap = preloaded?.get(dataUrl);
+  if (fromMap) return fromMap;
   const cached = decodedImageCache.get(dataUrl);
-  if (cached && cached.complete && cached.naturalWidth > 0) {
-    return cached;
+  if (cached) {
+    const isDomImg = typeof HTMLImageElement !== 'undefined' && cached instanceof HTMLImageElement;
+    if (!isDomImg || (cached.complete && cached.naturalWidth > 0)) {
+      return cached;
+    }
   }
   if (!cached && typeof Image !== 'undefined') {
     const img = new Image();
@@ -46,7 +75,11 @@ export async function preloadSceneImages(scenes: StoryboardScene[]): Promise<voi
       (url) =>
         new Promise<void>((resolve) => {
           const existing = decodedImageCache.get(url);
-          if (existing && existing.complete && existing.naturalWidth > 0) {
+          if (
+            existing &&
+            (('complete' in existing && existing.complete && existing.naturalWidth > 0) ||
+              (!('complete' in existing) && (existing.naturalWidth || existing.width) > 0))
+          ) {
             resolve();
             return;
           }
@@ -145,20 +178,49 @@ function drawRoundedRect(
 
 function drawCoverImage(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: HTMLImageElement | DecodedRasterImage,
   x: number,
   y: number,
   w: number,
   h: number,
   radius: number,
-  zoomProgress = 0
+  zoomProgress = 0,
+  biasTopForPortraits = true
 ) {
   ctx.save();
-  drawRoundedRect(ctx, x, y, w, h, radius);
-  ctx.clip();
+  if (radius > 0) {
+    drawRoundedRect(ctx, x, y, w, h, radius);
+    ctx.clip();
+  } else {
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+  }
 
-  const imgRatio = img.naturalWidth / Math.max(1, img.naturalHeight);
+  const natW = Math.max(1, img.naturalWidth || img.width);
+  const natH = Math.max(1, img.naturalHeight || img.height);
+  const imgRatio = natW / natH;
   const boxRatio = w / Math.max(1, h);
+
+  // If a tall portrait sits inside a wider frame, avoid slicing off face/head by using a soft backdrop + clean uncropped contain
+  const isPortraitInWideFrame = biasTopForPortraits && imgRatio < boxRatio * 0.78;
+  if (isPortraitInWideFrame) {
+    ctx.save();
+    ctx.globalAlpha *= 0.28;
+    const bgH = w / imgRatio;
+    ctx.drawImage(img as CanvasImageSource, x, y + (h - bgH) * 0.15, w, bgH);
+    ctx.restore();
+    ctx.fillStyle = 'rgba(10, 12, 18, 0.45)';
+    ctx.fillRect(x, y, w, h);
+
+    const zoom = 1 + easeInOutQuad(zoomProgress) * 0.03;
+    const fitH = h * zoom;
+    const fitW = fitH * imgRatio;
+    ctx.drawImage(img as CanvasImageSource, x + (w - fitW) / 2, y + (h - fitH) * 0.15, fitW, fitH);
+    ctx.restore();
+    return;
+  }
+
   let drawW = w;
   let drawH = h;
   if (imgRatio > boxRatio) {
@@ -168,14 +230,17 @@ function drawCoverImage(
     drawW = w;
     drawH = w / imgRatio;
   }
-  const zoom = 1 + easeInOutQuad(zoomProgress) * 0.08;
+  const zoomMax = biasTopForPortraits ? 0.035 : 0.07;
+  const zoom = 1 + easeInOutQuad(zoomProgress) * zoomMax;
   drawW *= zoom;
   drawH *= zoom;
-  const panShift = (easeInOutQuad(zoomProgress) - 0.5) * Math.min(18, w * 0.03);
+  const panShift = (easeInOutQuad(zoomProgress) - 0.5) * Math.min(14, w * 0.024);
   const dx = x + (w - drawW) / 2 + panShift;
-  const dy = y + (h - drawH) / 2;
+  // Bias vertical crop near the top (0.08) so portrait heads/turbans never clip
+  const verticalFactor = biasTopForPortraits && drawH > h + 2 ? 0.08 : 0.5;
+  const dy = y + (h - drawH) * verticalFactor;
 
-  ctx.drawImage(img, dx, dy, drawW, drawH);
+  ctx.drawImage(img as CanvasImageSource, dx, dy, drawW, drawH);
   ctx.restore();
 }
 
@@ -262,7 +327,7 @@ function drawStaggeredBullets(
     const alpha = easeOutCubic((progress - appearStart) / 0.15);
     if (alpha <= 0.02) return;
 
-    ctx.font = `500 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+    ctx.font = `500 ${fontSize}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
     const lines = wrapTextLines(ctx, pt, maxWidth - 54).slice(0, 2);
     const lineH = fontSize + 6;
     const blockH = lines.length * lineH + 14;
@@ -317,16 +382,10 @@ function drawStaggeredBullets(
       ctx.lineWidth = isFocused ? 1.8 : 1;
       drawRoundedRect(ctx, x, cardTop, maxWidth, blockH, 8);
       ctx.fill();
-      if (isDoc && isFocused) {
-        ctx.shadowColor = accentColor;
-        ctx.shadowBlur = 16;
-      }
       ctx.stroke();
-      ctx.shadowBlur = 0;
 
       if (isDoc) {
-        ctx.globalAlpha *= isFocused ? 1 : 0.8;
-        ctx.fillStyle = accentColor;
+        ctx.fillStyle = isFocused ? accentColor : 'rgba(245, 158, 11, 0.72)';
         drawRoundedRect(ctx, x + 10, cy - fontSize + 3, 22, 22, 5);
         ctx.fill();
         ctx.font = `700 12px "JetBrains Mono", monospace`;
@@ -347,7 +406,7 @@ function drawStaggeredBullets(
       }
     }
 
-    ctx.font = `${isFocused ? 600 : 500} ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+    ctx.font = `${isFocused ? 600 : 500} ${fontSize}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
     ctx.fillStyle = inkPrimary;
     lines.forEach((line, li) => {
       if (cy + li * lineH <= maxBottomY) {
@@ -360,47 +419,21 @@ function drawStaggeredBullets(
   });
 }
 
-/** Documentary: every scene gets its own colour mood (accent, partner, glow rgb). */
-const DOC_PALETTES = [
-  { a: '#F59E0B', b: '#38BDF8', glow: '37, 70, 160' },
-  { a: '#38BDF8', b: '#FBBF24', glow: '14, 96, 150' },
-  { a: '#34D399', b: '#F472B6', glow: '10, 110, 82' },
-  { a: '#FB7185', b: '#FBBF24', glow: '150, 40, 60' },
-  { a: '#A78BFA', b: '#34D399', glow: '92, 50, 170' },
-];
-
-/** Deterministic floating dust/particles (no Math.random, so export frames match preview). */
-function drawDocParticles(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  progress: number,
-  sceneIndex: number,
-  color: string
-) {
-  const count = 26;
-  ctx.save();
-  ctx.fillStyle = color;
-  for (let i = 0; i < count; i++) {
-    const r1 = Math.abs(Math.sin((i + 1) * 12.9898 + sceneIndex * 78.233)) ;
-    const r2 = Math.abs(Math.sin((i + 1) * 4.1414 + sceneIndex * 11.17));
-    const r3 = Math.abs(Math.sin((i + 1) * 7.77 + sceneIndex * 3.3));
-    const speed = 0.12 + r3 * 0.22;
-    const x = r1 * width + Math.sin(progress * 6 + i) * 10;
-    const y = (((r2 - progress * speed) % 1) + 1) % 1 * height;
-    ctx.globalAlpha = 0.1 + r3 * 0.22;
-    ctx.beginPath();
-    ctx.arc(x, y, 1 + r3 * 2.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
 export function getCanvasDimensions(
   aspectRatio: AspectRatio,
-  compact = false
+  mode: boolean | ExportResolution | '540p' = false
 ): { width: number; height: number } {
-  if (compact) {
+  if (mode === '2160p') {
+    return aspectRatio === '9:16'
+      ? { width: 2160, height: 3840 }
+      : { width: 3840, height: 2160 };
+  }
+  if (mode === '1080p') {
+    return aspectRatio === '9:16'
+      ? { width: 1080, height: 1920 }
+      : { width: 1920, height: 1080 };
+  }
+  if (mode === true || mode === '540p') {
     return aspectRatio === '9:16'
       ? { width: 540, height: 960 }
       : { width: 960, height: 540 };
@@ -432,22 +465,95 @@ export function renderSceneFrame(
     totalScenes,
     progress,
     visualStyle,
+    visualTheme = 'obsidian',
     showCaptions,
     showSourceTags,
     showHandInWhiteboard,
     projectTitle,
+    preloadedImages,
   } = opts;
 
   const isDoc = visualStyle === 'documentary';
+  const vType = scene.visualType || 'hook_title';
+  const vData = scene.visualData || {};
+  const bullets = vData.bulletPoints || [];
+  const attachedImg = getCachedImage(scene.imageDataUrl, preloadedImages);
+  const isPhotoBackdrop =
+    Boolean(attachedImg) &&
+    vData.backdropMode === 'photo_backdrop' &&
+    ['hook_title', 'highlighter_quote', 'news_clipping', 'split_dossier'].includes(vType);
 
-  const bg = isDoc ? '#13161C' : '#FDFBF7';
-  const gridColor = isDoc ? 'rgba(255, 255, 255, 0.04)' : 'rgba(24, 24, 27, 0.06)';
-  const inkPrimary = isDoc ? '#F8FAFC' : '#18181B';
-  const inkMuted = isDoc ? '#94A3B8' : '#52525B';
-  const docPal = DOC_PALETTES[sceneIndex % DOC_PALETTES.length];
-  const accentColor = isDoc ? docPal.a : '#1D4ED8';
-  const secondaryColor = isDoc ? docPal.b : '#DC2626';
-  const cardBg = isDoc ? '#F9F7F2' : '#FFFFFF';
+  // Anti-repetitive editorial color themes (each video / style feels distinct while maintaining AAA contrast)
+  const themeMap: Record<
+    VisualThemePreset,
+    {
+      docBg: string;
+      wbBg: string;
+      docAccent: string;
+      wbAccent: string;
+      docSec: string;
+      wbSec: string;
+      docGlow: string;
+      docPanel: string;
+      cardBg: string;
+    }
+  > = {
+    obsidian: {
+      docBg: '#13161C',
+      wbBg: '#FDFBF7',
+      docAccent: '#F59E0B',
+      wbAccent: '#1D4ED8',
+      docSec: '#38BDF8',
+      wbSec: '#DC2626',
+      docGlow: 'rgba(30, 58, 138, 0.18)',
+      docPanel: '#1C2029',
+      cardBg: '#F9F7F2',
+    },
+    broadsheet: {
+      docBg: '#191614',
+      wbBg: '#FAF5EC',
+      docAccent: '#F59E0B',
+      wbAccent: '#9A3412',
+      docSec: '#FB7185',
+      wbSec: '#1E3A8A',
+      docGlow: 'rgba(154, 52, 18, 0.17)',
+      docPanel: '#25201D',
+      cardBg: '#FFFDF8',
+    },
+    crimson_slate: {
+      docBg: '#0F172A',
+      wbBg: '#F8FAFC',
+      docAccent: '#F43F5E',
+      wbAccent: '#B91C1C',
+      docSec: '#38BDF8',
+      wbSec: '#1E3A8A',
+      docGlow: 'rgba(244, 63, 94, 0.14)',
+      docPanel: '#1E293B',
+      cardBg: '#FFFFFF',
+    },
+    emerald_ink: {
+      docBg: '#0D1918',
+      wbBg: '#F2F7F5',
+      docAccent: '#34D399',
+      wbAccent: '#0F766E',
+      docSec: '#FBBF24',
+      wbSec: '#DC2626',
+      docGlow: 'rgba(16, 185, 129, 0.14)',
+      docPanel: '#152725',
+      cardBg: '#FFFFFF',
+    },
+  };
+  const palette = themeMap[visualTheme] || themeMap.obsidian;
+
+  const effectiveDoc = isDoc || isPhotoBackdrop;
+  const bg = effectiveDoc ? palette.docBg : palette.wbBg;
+  const gridColor = effectiveDoc ? 'rgba(255, 255, 255, 0.045)' : 'rgba(24, 24, 27, 0.06)';
+  const inkPrimary = effectiveDoc ? '#F8FAFC' : '#18181B';
+  const inkMuted = effectiveDoc ? '#CBD5E1' : '#52525B';
+  const accentColor = effectiveDoc ? palette.docAccent : palette.wbAccent;
+  const secondaryColor = effectiveDoc ? palette.docSec : palette.wbSec;
+  const cardBg = effectiveDoc ? palette.cardBg : '#FFFFFF';
+  const docPanelBg = palette.docPanel;
   const cardInk = '#18181B';
 
   ctx.save();
@@ -457,60 +563,87 @@ export function renderSceneFrame(
   const width = logicalW;
   const height = logicalH;
 
-  // 1. Background
+  // 1. Background: Full-Bleed Dhruv/Nitish Photo Backdrop OR Varied Editorial Texture
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, width, height);
 
-  const driftScale = isDoc ? 1 + progress * 0.024 : 1;
-  ctx.save();
-  ctx.translate(width / 2, height / 2);
-  ctx.scale(driftScale, driftScale);
-  ctx.translate(-width / 2, -height / 2);
-
-  if (isDoc) {
-    ctx.strokeStyle = gridColor;
-    ctx.lineWidth = 1;
-    for (let x = 0; x < width; x += 48) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, height);
-      ctx.stroke();
-    }
-    for (let y = 0; y < height; y += 48) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(width, y);
-      ctx.stroke();
-    }
-    const grad = ctx.createRadialGradient(
-      width * 0.5,
-      height * 0.45,
-      width * 0.14,
-      width * 0.5,
-      height * 0.5,
-      width * 0.8
-    );
-    grad.addColorStop(0, `rgba(${docPal.glow}, 0.26)`);
-    grad.addColorStop(1, 'rgba(0, 0, 0, 0.42)');
-    ctx.fillStyle = grad;
+  if (isPhotoBackdrop && attachedImg) {
+    drawCoverImage(ctx, attachedImg, 0, 0, width, height, 0, progress, true);
+    const scrimGrad = ctx.createLinearGradient(0, 0, 0, height);
+    scrimGrad.addColorStop(0, 'rgba(10, 12, 18, 0.74)');
+    scrimGrad.addColorStop(0.45, 'rgba(10, 12, 18, 0.56)');
+    scrimGrad.addColorStop(1, 'rgba(10, 12, 18, 0.86)');
+    ctx.fillStyle = scrimGrad;
     ctx.fillRect(0, 0, width, height);
-    drawDocParticles(ctx, width, height, progress, sceneIndex, accentColor);
   } else {
-    // Whiteboard 2.0 Notebook Paper Grid + Subtle Margin Rule
-    ctx.fillStyle = gridColor;
-    for (let x = 24; x < width; x += 34) {
-      for (let y = 24; y < height; y += 34) {
-        ctx.fillRect(x, y, 2, 2);
+    const driftScale = isDoc ? 1 + progress * 0.024 : 1;
+    ctx.save();
+    ctx.translate(width / 2, height / 2);
+    ctx.scale(driftScale, driftScale);
+    ctx.translate(-width / 2, -height / 2);
+
+    if (isDoc) {
+      if (visualTheme === 'crimson_slate') {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+        for (let x = 28; x < width; x += 36) {
+          for (let y = 28; y < height; y += 36) {
+            ctx.fillRect(x, y, 2, 2);
+          }
+        }
+      } else if (visualTheme === 'broadsheet') {
+        ctx.strokeStyle = 'rgba(255, 248, 235, 0.04)';
+        ctx.lineWidth = 1;
+        for (let y = 0; y < height; y += 36) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(width, y);
+          ctx.stroke();
+        }
+      } else {
+        ctx.strokeStyle = gridColor;
+        ctx.lineWidth = 1;
+        for (let x = 0; x < width; x += 48) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, height);
+          ctx.stroke();
+        }
+        for (let y = 0; y < height; y += 48) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(width, y);
+          ctx.stroke();
+        }
       }
+      const grad = ctx.createRadialGradient(
+        width * 0.5,
+        height * 0.45,
+        width * 0.14,
+        width * 0.5,
+        height * 0.5,
+        width * 0.8
+      );
+      grad.addColorStop(0, palette.docGlow);
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0.45)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, width, height);
+    } else {
+      // Whiteboard 2.0 Notebook Paper Grid + Subtle Margin Rule
+      ctx.fillStyle = gridColor;
+      for (let x = 24; x < width; x += 34) {
+        for (let y = 24; y < height; y += 34) {
+          ctx.fillRect(x, y, 2, 2);
+        }
+      }
+      ctx.strokeStyle = 'rgba(220, 38, 38, 0.14)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(isVertical ? 24 : 42, 0);
+      ctx.lineTo(isVertical ? 24 : 42, height);
+      ctx.stroke();
     }
-    ctx.strokeStyle = 'rgba(220, 38, 38, 0.14)';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(isVertical ? 24 : 42, 0);
-    ctx.lineTo(isVertical ? 24 : 42, height);
-    ctx.stroke();
+    ctx.restore();
   }
-  ctx.restore();
 
   // Safe Margins — locked geometry guarantees zero text/image/caption overlap
   const padX = isVertical ? 44 : 72;
@@ -527,13 +660,13 @@ export function renderSceneFrame(
   const chapterLabel = `${String(sceneIndex + 1).padStart(2, '0')} / ${String(totalScenes).padStart(2, '0')}  ·  ${scene.chapterTitle.toUpperCase()}`;
   ctx.fillText(chapterLabel, padX, topY);
 
-  ctx.fillStyle = isDoc ? 'rgba(255,255,255,0.12)' : 'rgba(24,24,27,0.1)';
+  ctx.fillStyle = effectiveDoc ? 'rgba(255,255,255,0.14)' : 'rgba(24,24,27,0.1)';
   ctx.fillRect(padX, topY + 14, contentWidth, 2);
   ctx.fillStyle = accentColor;
   ctx.fillRect(padX, topY + 14, contentWidth * ((sceneIndex + progress) / Math.max(1, totalScenes)), 2);
 
   if (!isVertical && projectTitle) {
-    ctx.font = `500 14px "Plus Jakarta Sans", sans-serif`;
+    ctx.font = `500 14px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
     ctx.fillStyle = inkMuted;
     ctx.textAlign = 'right';
     const clippedTitle = projectTitle.length > 42 ? `${projectTitle.slice(0, 40)}...` : projectTitle;
@@ -546,23 +679,30 @@ export function renderSceneFrame(
   const stageBottom = height - captionReservedBottom - 40;
   const stageHeight = Math.max(240, stageBottom - stageTop);
 
-  const rc = !isDoc ? getRoughCanvas(ctx) : undefined;
+  const rc = !effectiveDoc ? getRoughCanvas(ctx) : undefined;
   const sceneSeed = 1000 + sceneIndex * 97;
 
-  // Shotcraft/Hyperframes deterministic stage enter & exit envelope
-  const stageEnterT = easeOutExpo(progress / 0.07);
+  // Diversified stage entrance transition across scenes (prevents repetitive identical slide-up)
+  const stageEnterT = easeOutExpo(progress / 0.08);
   const stageExitT = progress > 0.94 ? 1 - easeInOutQuad((progress - 0.94) / 0.06) * 0.22 : 1;
+  const transitionKind = sceneIndex % 4;
   ctx.save();
   ctx.globalAlpha = Math.max(0.15, stageEnterT * stageExitT);
-  ctx.translate(0, (1 - stageEnterT) * 14);
+  if (transitionKind === 0) {
+    ctx.translate(0, (1 - stageEnterT) * 14);
+  } else if (transitionKind === 1) {
+    ctx.translate((1 - stageEnterT) * 16, 0);
+  } else if (transitionKind === 2) {
+    const z = 0.97 + 0.03 * stageEnterT;
+    ctx.translate(width / 2, height / 2);
+    ctx.scale(z, z);
+    ctx.translate(-width / 2, -height / 2);
+  } else {
+    ctx.translate(-(1 - stageEnterT) * 14, 0);
+  }
 
   let activePenTip: { x: number; y: number } | null = null;
   const drawPhase = clamp01((progress - 0.08) / 0.62);
-
-  const vType = scene.visualType || 'hook_title';
-  const vData = scene.visualData || {};
-  const bullets = vData.bulletPoints || [];
-  const attachedImg = getCachedImage(scene.imageDataUrl);
 
   // 3. Visual Layout Renderers (Non-Overlapping Locked Zones)
   if (vType === 'news_clipping') {
@@ -578,15 +718,8 @@ export function renderSceneFrame(
     // Split newspaper clipping + right/bottom dossier points when bullets exist
     const cardW = isVertical ? contentWidth : hasBullets ? contentWidth * 0.54 : Math.min(920, contentWidth * 0.9);
     const cardX = isVertical ? padX : hasBullets ? padX : (width - cardW) / 2;
-    const newsFont = isDoc ? (isVertical ? 34 : hasBullets ? 28 : 34) : isVertical ? 25 : hasBullets ? 24 : 29;
-    const newsLH = isDoc ? Math.round(newsFont * 1.38) : isVertical ? 34 : hasBullets ? 33 : 40;
-    ctx.font = `600 ${newsFont}px "Fraunces", Georgia, serif`;
-    const newsLines = wrapTextLines(ctx, `“${quote}”`, cardW - 56).slice(0, 5);
-    const newsImgH = attachedImg ? Math.min(isDoc ? 190 : 130, stageHeight * 0.26) : 0;
-    const newsNeeded = 96 + (attachedImg ? newsImgH + 34 - 20 : 0) + newsLines.length * newsLH + (attribution ? 62 : 36);
-    const newsMaxH = isVertical ? (hasBullets ? stageHeight * 0.52 : stageHeight * 0.72) : stageHeight - 24;
-    const cardH = isDoc ? Math.min(newsMaxH, Math.max(isVertical ? 300 : 260, newsNeeded)) : newsMaxH;
-    const cardY = isDoc && !isVertical ? stageTop + Math.max(6, (stageHeight - cardH) * 0.4) : stageTop + 6;
+    const cardH = isVertical ? (hasBullets ? stageHeight * 0.52 : stageHeight * 0.72) : stageHeight - 24;
+    const cardY = stageTop + 6;
 
     ctx.save();
     ctx.globalAlpha = enter;
@@ -648,16 +781,17 @@ export function renderSceneFrame(
     }
 
     let textStartY = cardY + 90;
-    if (attachedImg) {
-      const imgH = isDoc ? newsImgH : Math.min(130, cardH * 0.34);
+    if (attachedImg && !isPhotoBackdrop) {
+      const imgH = Math.min(130, cardH * 0.34);
       drawCoverImage(ctx, attachedImg, cardX + 28, cardY + 68, cardW - 56, imgH, 6, progress);
       textStartY = cardY + 68 + imgH + 34;
     }
 
-    ctx.font = `600 ${newsFont}px "Fraunces", Georgia, serif`;
-    const lines = newsLines;
+    ctx.font = `600 ${isVertical ? 25 : hasBullets ? 24 : 29}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
+    const innerW = cardW - 56;
+    const lines = wrapTextLines(ctx, `“${quote}”`, innerW).slice(0, 5);
     const hlProgress = easeInOutQuad((progress - 0.18) / 0.42);
-    const lh = newsLH;
+    const lh = isVertical ? 34 : hasBullets ? 33 : 40;
 
     lines.forEach((line, idx) => {
       const ly = textStartY + idx * lh;
@@ -671,8 +805,8 @@ export function renderSceneFrame(
         const lineW = ctx.measureText(line).width;
         const sweepW = lineW * hlProgress;
         ctx.fillStyle = 'rgba(250, 204, 21, 0.56)';
-        ctx.fillRect(cardX + 26, ly - newsFont * 0.86, sweepW + 6, newsFont * 1.12);
-        if (!isDoc && hlProgress > 0.05 && hlProgress < 0.95) {
+        ctx.fillRect(cardX + 26, ly - 23, sweepW + 6, 28);
+        if (!effectiveDoc && hlProgress > 0.05 && hlProgress < 0.95) {
           activePenTip = { x: cardX + 28 + sweepW, y: ly - 4 };
         }
       }
@@ -690,12 +824,12 @@ export function renderSceneFrame(
     // Right / Bottom Locked Analytical Dossier Zone (Zero overlap!)
     if (hasBullets) {
       const bx = isVertical ? padX : cardX + cardW + 36;
-      const by = isVertical ? cardY + cardH + (isDoc ? 56 : 32) : cardY + 22;
+      const by = isVertical ? cardY + cardH + 32 : stageTop + 24;
       const bw = isVertical ? contentWidth : width - bx - padX;
 
       ctx.save();
       ctx.globalAlpha = easeOutCubic(progress / 0.2);
-      ctx.font = `700 ${isDoc && isVertical ? 30 : 24}px "Fraunces", Georgia, serif`;
+      ctx.font = `700 ${isVertical ? 24 : 24}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
       ctx.fillStyle = inkPrimary;
       ctx.fillText('Key Takeaways', bx, by);
       ctx.restore();
@@ -708,10 +842,10 @@ export function renderSceneFrame(
         bw,
         stageBottom - 16,
         progress,
-        isDoc,
+        effectiveDoc,
         inkPrimary,
         accentColor,
-        isDoc ? (isVertical ? 24 : 21) : isVertical ? 19 : 18,
+        isVertical ? 19 : 18,
         rc,
         sceneSeed + 20
       );
@@ -720,118 +854,149 @@ export function renderSceneFrame(
     const headline = vData.headline || scene.chapterTitle;
     const enter = easeOutCubic(progress / 0.2);
 
-    const mediaW = isVertical ? contentWidth : contentWidth * 0.48;
-    const mediaH = isVertical ? stageHeight * 0.44 : stageHeight - 28;
-    const mediaX = padX;
-    const mediaY = stageTop + 8;
+    if (isPhotoBackdrop) {
+      // Full-bleed portrait/editorial backdrop mode (Dhruv Rathee / Nitish Rajput style)
+      const textX = padX;
+      const textY = stageTop + (isVertical ? 56 : 46);
+      const textW = isVertical ? contentWidth : Math.min(contentWidth * 0.78, 880);
 
-    // Left / Top Media Frame
-    ctx.save();
-    ctx.globalAlpha = enter;
-    if (!isDoc && rc) {
-      rc.rectangle(mediaX, mediaY, mediaW, mediaH, {
-        seed: sceneSeed + 10,
-        roughness: 1.15,
-        bowing: 1.1,
-        stroke: '#18181B',
-        strokeWidth: 2,
-        fill: '#FFFFFF',
-        fillStyle: 'solid',
-      });
+      ctx.save();
+      ctx.globalAlpha = enter;
+      ctx.font = `700 ${isVertical ? 40 : 44}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
+      ctx.fillStyle = inkPrimary;
+      const hLines = wrapTextLines(ctx, headline, textW).slice(0, 2);
+      hLines.forEach((l, i) => ctx.fillText(l, textX, textY + i * 50));
+      ctx.restore();
+
+      drawStaggeredBullets(
+        ctx,
+        bullets.length > 0 ? bullets : scene.onScreenKeywords,
+        textX,
+        textY + hLines.length * 50 + 36,
+        textW,
+        stageBottom - 16,
+        progress,
+        true,
+        inkPrimary,
+        accentColor,
+        isVertical ? 20 : 20,
+        undefined,
+        sceneSeed + 30
+      );
     } else {
-      ctx.fillStyle = isDoc ? '#1C2029' : '#FFFFFF';
-      ctx.strokeStyle = isDoc ? 'rgba(255,255,255,0.14)' : '#18181B';
-      ctx.lineWidth = isDoc ? 1.5 : 2;
-      drawRoundedRect(ctx, mediaX, mediaY, mediaW, mediaH, 10);
-      ctx.fill();
-      ctx.stroke();
-    }
+      const mediaW = isVertical ? contentWidth : contentWidth * 0.48;
+      const mediaH = isVertical ? stageHeight * 0.44 : stageHeight - 28;
+      const mediaX = padX;
+      const mediaY = stageTop + 8;
 
-    if (attachedImg) {
-      drawCoverImage(ctx, attachedImg, mediaX + 8, mediaY + 8, mediaW - 16, mediaH - 42, 6, progress);
-      ctx.font = `500 12px "JetBrains Mono", monospace`;
-      ctx.fillStyle = inkMuted;
-      let creditText = scene.imageCredit || vData.imageQuery || 'Editorial Visual';
-      const maxCreditW = mediaW - 28;
-      if (ctx.measureText(creditText).width > maxCreditW) {
-        while (creditText.length > 1 && ctx.measureText(creditText + '…').width > maxCreditW) {
-          creditText = creditText.slice(0, -1);
-        }
-        creditText = creditText.trimEnd() + '…';
-      }
-      ctx.fillText(creditText, mediaX + 14, mediaY + mediaH - 12);
-    } else {
-      // Fallback curated vector + clean editorial frame when no photo is attached yet
-      const strokes = getSampledStrokes(vData.vectorPreset || 'scales', vData.customSvgPaths);
-      const box = Math.min(mediaW - 60, mediaH - 70, 230);
-      const sx = mediaX + (mediaW - box) / 2;
-      const sy = mediaY + (mediaH - box) / 2 - 8;
-      const totalPts = strokes.reduce((a, s) => a + s.points.length, 0);
-      const budget = Math.floor(totalPts * easeInOutQuad(clamp01((progress - 0.08) / 0.55)));
-      let used = 0;
-
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = 3.5;
-      for (const s of strokes) {
-        if (used >= budget) break;
-        const take = Math.min(s.points.length, budget - used);
-        used += s.points.length;
-        ctx.strokeStyle =
-          s.ink === 'crimson' ? secondaryColor : s.ink === 'accent' ? accentColor : inkPrimary;
-        ctx.beginPath();
-        for (let i = 0; i < take; i++) {
-          const px = sx + (s.points[i].x / 200) * box;
-          const py = sy + (s.points[i].y / 200) * box;
-          if (i === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-          if (!isDoc && take < s.points.length && i === take - 1) {
-            activePenTip = { x: px, y: py };
-          }
-        }
+      // Left / Top Media Frame
+      ctx.save();
+      ctx.globalAlpha = enter;
+      if (!effectiveDoc && rc) {
+        rc.rectangle(mediaX, mediaY, mediaW, mediaH, {
+          seed: sceneSeed + 10,
+          roughness: 1.15,
+          bowing: 1.1,
+          stroke: '#18181B',
+          strokeWidth: 2,
+          fill: '#FFFFFF',
+          fillStyle: 'solid',
+        });
+      } else {
+        ctx.fillStyle = effectiveDoc ? docPanelBg : '#FFFFFF';
+        ctx.strokeStyle = effectiveDoc ? 'rgba(255,255,255,0.14)' : '#18181B';
+        ctx.lineWidth = effectiveDoc ? 1.5 : 2;
+        drawRoundedRect(ctx, mediaX, mediaY, mediaW, mediaH, 10);
+        ctx.fill();
         ctx.stroke();
       }
-      ctx.font = `500 12px "JetBrains Mono", monospace`;
-      ctx.fillStyle = inkMuted;
-      ctx.textAlign = 'center';
-      ctx.fillText(
-        (vData.imageQuery || 'Attach photo or news clipping in Studio').slice(0, 44),
-        mediaX + mediaW / 2,
-        mediaY + mediaH - 16
+
+      if (attachedImg) {
+        drawCoverImage(ctx, attachedImg, mediaX + 8, mediaY + 8, mediaW - 16, mediaH - 42, 6, progress, true);
+        ctx.font = `500 12px "JetBrains Mono", monospace`;
+        ctx.fillStyle = inkMuted;
+        let creditText = scene.imageCredit || vData.imageQuery || 'Editorial Visual';
+        const maxCreditW = mediaW - 28;
+        if (ctx.measureText(creditText).width > maxCreditW) {
+          while (creditText.length > 1 && ctx.measureText(creditText + '…').width > maxCreditW) {
+            creditText = creditText.slice(0, -1);
+          }
+          creditText = creditText.trimEnd() + '…';
+        }
+        ctx.fillText(creditText, mediaX + 14, mediaY + mediaH - 12);
+      } else {
+        // Fallback curated vector + clean editorial frame when no photo is attached yet
+        const strokes = getSampledStrokes(vData.vectorPreset || 'scales', vData.customSvgPaths);
+        const box = Math.min(mediaW - 60, mediaH - 70, 230);
+        const sx = mediaX + (mediaW - box) / 2;
+        const sy = mediaY + (mediaH - box) / 2 - 8;
+        const totalPts = strokes.reduce((a, s) => a + s.points.length, 0);
+        const budget = Math.floor(totalPts * easeInOutQuad(clamp01((progress - 0.08) / 0.55)));
+        let used = 0;
+
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = 3.5;
+        for (const s of strokes) {
+          if (used >= budget) break;
+          const take = Math.min(s.points.length, budget - used);
+          used += s.points.length;
+          ctx.strokeStyle =
+            s.ink === 'crimson' ? secondaryColor : s.ink === 'accent' ? accentColor : inkPrimary;
+          ctx.beginPath();
+          for (let i = 0; i < take; i++) {
+            const px = sx + (s.points[i].x / 200) * box;
+            const py = sy + (s.points[i].y / 200) * box;
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+            if (!effectiveDoc && take < s.points.length && i === take - 1) {
+              activePenTip = { x: px, y: py };
+            }
+          }
+          ctx.stroke();
+        }
+        ctx.font = `500 12px "JetBrains Mono", monospace`;
+        ctx.fillStyle = inkMuted;
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          (vData.imageQuery || 'Attach photo or news clipping in Studio').slice(0, 44),
+          mediaX + mediaW / 2,
+          mediaY + mediaH - 16
+        );
+        ctx.textAlign = 'left';
+      }
+      ctx.restore();
+
+      // Right / Bottom Locked Analytical Text Zone
+      const textX = isVertical ? padX : mediaX + mediaW + 38;
+      const textY = isVertical ? mediaY + mediaH + 34 : stageTop + 24;
+      const textW = isVertical ? contentWidth : width - textX - padX;
+
+      ctx.save();
+      ctx.globalAlpha = enter;
+      ctx.font = `700 ${isVertical ? 30 : 32}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
+      ctx.fillStyle = inkPrimary;
+      const hLines = wrapTextLines(ctx, headline, textW).slice(0, 2);
+      hLines.forEach((l, i) => ctx.fillText(l, textX, textY + i * 38));
+      ctx.restore();
+
+      const bulletsStartY = textY + hLines.length * 38 + 26;
+      drawStaggeredBullets(
+        ctx,
+        bullets.length > 0 ? bullets : scene.onScreenKeywords,
+        textX,
+        bulletsStartY,
+        textW,
+        stageBottom - 16,
+        progress,
+        effectiveDoc,
+        inkPrimary,
+        accentColor,
+        isVertical ? 19 : 19,
+        rc,
+        sceneSeed + 30
       );
-      ctx.textAlign = 'left';
     }
-    ctx.restore();
-
-    // Right / Bottom Locked Analytical Text Zone
-    const textX = isVertical ? padX : mediaX + mediaW + 38;
-    const textY = isVertical ? mediaY + mediaH + 34 : stageTop + 24;
-    const textW = isVertical ? contentWidth : width - textX - padX;
-
-    ctx.save();
-    ctx.globalAlpha = enter;
-    ctx.font = `700 ${isVertical ? 30 : 32}px "Fraunces", Georgia, serif`;
-    ctx.fillStyle = inkPrimary;
-    const hLines = wrapTextLines(ctx, headline, textW).slice(0, 2);
-    hLines.forEach((l, i) => ctx.fillText(l, textX, textY + i * 38));
-    ctx.restore();
-
-    const bulletsStartY = textY + hLines.length * 38 + 26;
-    drawStaggeredBullets(
-      ctx,
-      bullets.length > 0 ? bullets : scene.onScreenKeywords,
-      textX,
-      bulletsStartY,
-      textW,
-      stageBottom - 16,
-      progress,
-      isDoc,
-      inkPrimary,
-      accentColor,
-      isVertical ? 19 : 19,
-      rc,
-      sceneSeed + 30
-    );
   } else if (vType === 'hook_title') {
     const headline = vData.headline || scene.chapterTitle;
     const subheadline = vData.subheadline || '';
@@ -847,10 +1012,10 @@ export function renderSceneFrame(
     ctx.translate(0, slideY);
 
     if (statNumber) {
-      const badgeW = isVertical ? contentWidth : Math.min(isDoc ? 380 : 340, contentWidth * (isDoc ? 0.36 : 0.33));
-      const badgeH = isVertical ? (isDoc ? 210 : 130) : isDoc ? 230 : 176;
+      const badgeW = isVertical ? contentWidth : Math.min(340, contentWidth * 0.33);
+      const badgeH = isVertical ? 130 : 176;
       const bx = padX;
-      const by = stageTop + (isVertical ? (isDoc ? 24 : 8) : stageHeight * (isDoc ? 0.1 : 0.08));
+      const by = stageTop + (isVertical ? 8 : stageHeight * 0.08);
 
       ctx.save();
       ctx.translate(bx + badgeW / 2, by + badgeH / 2);
@@ -884,63 +1049,48 @@ export function renderSceneFrame(
         ctx.stroke();
       }
 
-      const statFont = isDoc ? (isVertical ? 96 : 76) : isVertical ? 52 : 60;
-      ctx.font = `700 ${statFont}px "Fraunces", Georgia, serif`;
-      while (statFont > 30 && ctx.measureText(statNumber).width > badgeW - 56) {
-        const cur = parseInt(/(\d+)px/.exec(ctx.font)?.[1] || '0', 10);
-        if (cur <= 30) break;
-        ctx.font = `700 ${cur - 4}px "Fraunces", Georgia, serif`;
-      }
-      if (isDoc) {
-        ctx.save();
-        ctx.shadowColor = accentColor;
-        ctx.shadowBlur = 24;
-      }
+      ctx.font = `700 ${isVertical ? 52 : 60}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
       ctx.fillStyle = accentColor;
-      ctx.fillText(statNumber, bx + 28, by + (isVertical ? (isDoc ? 112 : 70) : isDoc ? 118 : 88));
-      if (isDoc) ctx.restore();
+      ctx.fillText(statNumber, bx + 28, by + (isVertical ? 70 : 88));
 
       if (statLabel) {
-        ctx.font = `500 ${isVertical ? (isDoc ? 24 : 19) : isDoc ? 20 : 17}px "Plus Jakarta Sans", sans-serif`;
+        ctx.font = `500 ${isVertical ? 19 : 17}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
         ctx.fillStyle = inkMuted;
         const lblLines = wrapTextLines(ctx, statLabel, badgeW - 54).slice(0, 2);
-        const lblY = by + (isVertical ? (isDoc ? 152 : 100) : isDoc ? 160 : 122);
         lblLines.forEach((line, idx) => {
-          ctx.fillText(line, bx + 28, lblY + idx * (isDoc ? 28 : 22));
+          ctx.fillText(line, bx + 28, by + (isVertical ? 100 : 122) + idx * 22);
         });
       }
       ctx.restore();
     }
 
     let verticalImgBottom = 0;
-    if (!statNumber && attachedImg && isVertical) {
+    if (!statNumber && attachedImg && !isPhotoBackdrop && isVertical) {
       const bannerH = Math.min(210, stageHeight * 0.25);
-      drawCoverImage(ctx, attachedImg, padX, stageTop + 6, contentWidth, bannerH, 10, progress);
+      drawCoverImage(ctx, attachedImg, padX, stageTop + 6, contentWidth, bannerH, 10, progress, true);
       verticalImgBottom = stageTop + 6 + bannerH + 22;
-    } else if (!statNumber && attachedImg && !isVertical) {
+    } else if (!statNumber && attachedImg && !isPhotoBackdrop && !isVertical) {
       const imgW = contentWidth * 0.34;
-      drawCoverImage(ctx, attachedImg, padX, stageTop + 14, imgW, stageHeight * 0.56, 10, progress);
+      drawCoverImage(ctx, attachedImg, padX, stageTop + 14, imgW, stageHeight * 0.56, 10, progress, true);
     }
 
-    const hasLeftCard = Boolean(statNumber) || (Boolean(attachedImg) && !isVertical);
+    const hasLeftCard = Boolean(statNumber) || (Boolean(attachedImg) && !isPhotoBackdrop && !isVertical);
     const textX = hasLeftCard && !isVertical ? padX + contentWidth * 0.34 + 44 : padX;
     const textMaxW = hasLeftCard && !isVertical ? width - textX - padX : contentWidth;
     const textStartY =
       statNumber && isVertical
-        ? stageTop + (isDoc ? 310 : 178)
+        ? stageTop + 178
         : verticalImgBottom > 0
           ? verticalImgBottom + 24
           : stageTop + (isVertical ? 32 : 44);
 
-    const hFont = isDoc ? (isVertical ? 58 : 52) : isVertical ? 42 : 46;
-    const hLH = isDoc ? (isVertical ? 70 : 64) : isVertical ? 52 : 56;
-    ctx.font = `700 ${hFont}px "Fraunces", Georgia, serif`;
+    ctx.font = `700 ${isVertical ? 42 : 46}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
     const hLines = wrapTextLines(ctx, headline, textMaxW).slice(0, 3);
     hLines.forEach((line, i) => {
-      const lineY = textStartY + i * hLH;
+      const lineY = textStartY + i * (isVertical ? 52 : 56);
       if (i === 0) {
         const uw = ctx.measureText(line).width * easeOutCubic((progress - 0.15) / 0.35);
-        if (!isDoc && rc && uw > 6) {
+        if (!effectiveDoc && rc && uw > 6) {
           rc.line(textX, lineY + 8, textX + uw, lineY + 6, {
             seed: sceneSeed + 45,
             roughness: 1.6,
@@ -949,10 +1099,10 @@ export function renderSceneFrame(
             strokeWidth: 3.5,
           });
         } else {
-          ctx.fillStyle = isDoc ? 'rgba(245, 158, 11, 0.28)' : 'rgba(29, 78, 216, 0.16)';
+          ctx.fillStyle = effectiveDoc ? 'rgba(245, 158, 11, 0.28)' : 'rgba(29, 78, 216, 0.16)';
           ctx.fillRect(textX, lineY - 12, uw, 16);
         }
-        if (!isDoc && drawPhase > 0.05 && drawPhase < 0.55) {
+        if (!effectiveDoc && drawPhase > 0.05 && drawPhase < 0.55) {
           activePenTip = { x: textX + uw, y: lineY };
         }
       }
@@ -960,9 +1110,9 @@ export function renderSceneFrame(
       ctx.fillText(line, textX, lineY);
     });
 
-    let cursorAfterSub = textStartY + hLines.length * hLH + 12;
+    let cursorAfterSub = textStartY + hLines.length * (isVertical ? 52 : 56) + 12;
     if (subheadline && bullets.length === 0) {
-      ctx.font = `400 ${isVertical ? 22 : 20}px "Plus Jakarta Sans", sans-serif`;
+      ctx.font = `400 ${isVertical ? 22 : 20}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
       ctx.fillStyle = inkMuted;
       const sLines = wrapTextLines(ctx, subheadline, textMaxW).slice(0, 3);
       sLines.forEach((line, i) => {
@@ -981,10 +1131,10 @@ export function renderSceneFrame(
         textMaxW,
         stageBottom - 16,
         progress,
-        isDoc,
+        effectiveDoc,
         inkPrimary,
         accentColor,
-        isDoc ? (isVertical ? 24 : 21) : isVertical ? 19 : 18,
+        isVertical ? 19 : 18,
         rc,
         sceneSeed + 50
       );
@@ -1040,7 +1190,7 @@ export function renderSceneFrame(
       ctx.fillRect(cardX + 128, cardY + 30, 44, 6);
     }
 
-    ctx.font = `600 ${isVertical ? 26 : hasBullets ? 24 : 30}px "Fraunces", Georgia, serif`;
+    ctx.font = `600 ${isVertical ? 26 : hasBullets ? 24 : 30}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
     const innerW = cardW - 72;
     const lines = wrapTextLines(ctx, `“${quote}”`, innerW).slice(0, 5);
     const hlProgress = easeInOutQuad((progress - 0.2) / 0.45);
@@ -1112,7 +1262,7 @@ export function renderSceneFrame(
     const hasSideNotes = bullets.length > 0 && !isVertical;
 
     ctx.save();
-    ctx.font = `700 ${isVertical ? 28 : 28}px "Fraunces", Georgia, serif`;
+    ctx.font = `700 ${isVertical ? 28 : 28}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
     ctx.fillStyle = inkPrimary;
     const chartTitleLines = wrapTextLines(ctx, chartTitle, contentWidth).slice(0, 2);
     chartTitleLines.forEach((line, li) => {
@@ -1122,22 +1272,8 @@ export function renderSceneFrame(
     const titleExtraOffset = chartTitleLines.length > 1 ? 28 : 0;
     const chartTop = stageTop + 68 + titleExtraOffset;
     const chartH =
-      (isVertical && bullets.length > 0 ? stageHeight * (isDoc ? 0.46 : 0.42) : stageHeight - 130) - titleExtraOffset;
+      (isVertical && bullets.length > 0 ? stageHeight * 0.42 : stageHeight - 130) - titleExtraOffset;
     const chartW = hasSideNotes ? contentWidth * 0.56 : contentWidth;
-
-    if (isDoc) {
-      ctx.strokeStyle = 'rgba(255,255,255,0.07)';
-      ctx.lineWidth = 1;
-      for (let g = 1; g <= 3; g++) {
-        const gy = chartTop + chartH - ((chartH - 42) * g) / 3;
-        ctx.beginPath();
-        ctx.setLineDash([6, 8]);
-        ctx.moveTo(padX, gy);
-        ctx.lineTo(padX + chartW, gy);
-        ctx.stroke();
-      }
-      ctx.setLineDash([]);
-    }
 
     if (!isDoc && rc) {
       rc.line(padX, chartTop + chartH, padX + chartW, chartTop + chartH, {
@@ -1156,7 +1292,7 @@ export function renderSceneFrame(
     }
 
     const gap = isVertical ? 18 : 28;
-    const barW = Math.min(isDoc ? 150 : 110, (chartW - gap * (bars.length + 1)) / bars.length);
+    const barW = Math.min(110, (chartW - gap * (bars.length + 1)) / bars.length);
     const totalBarsW = bars.length * barW + (bars.length - 1) * gap;
     const startX = padX + (chartW - totalBarsW) / 2;
 
@@ -1182,24 +1318,9 @@ export function renderSceneFrame(
           hachureGap: bar.highlight ? 6 : 8,
         });
       } else {
-        if (isDoc && curH > 2) {
-          const bg2 = ctx.createLinearGradient(0, by, 0, by + curH);
-          if (bar.highlight) {
-            bg2.addColorStop(0, accentColor);
-            bg2.addColorStop(1, 'rgba(0,0,0,0.35)');
-            ctx.shadowColor = accentColor;
-            ctx.shadowBlur = 22;
-          } else {
-            bg2.addColorStop(0, '#64748B');
-            bg2.addColorStop(1, '#1E293B');
-          }
-          ctx.fillStyle = bg2;
-        } else {
-          ctx.fillStyle = bar.highlight ? accentColor : isDoc ? '#334155' : '#CBD5E1';
-        }
+        ctx.fillStyle = bar.highlight ? accentColor : isDoc ? '#334155' : '#CBD5E1';
         drawRoundedRect(ctx, bx, by, barW, curH, 6);
         ctx.fill();
-        ctx.shadowBlur = 0;
 
         if (!isDoc) {
           ctx.strokeStyle = '#18181B';
@@ -1209,12 +1330,12 @@ export function renderSceneFrame(
       }
 
       const displayedNum = Math.round(val * stagger);
-      ctx.font = `700 ${isDoc ? (isVertical ? 28 : 24) : isVertical ? 20 : 18}px "JetBrains Mono", monospace`;
+      ctx.font = `700 ${isVertical ? 20 : 18}px "JetBrains Mono", monospace`;
       ctx.fillStyle = bar.highlight ? accentColor : inkPrimary;
       ctx.textAlign = 'center';
       ctx.fillText(`${displayedNum}${unit}`, bx + barW / 2, by - 10);
 
-      ctx.font = `600 ${isDoc ? 17 : 14}px "Plus Jakarta Sans", sans-serif`;
+      ctx.font = `600 ${isVertical ? 14 : 14}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
       ctx.fillStyle = inkMuted;
       const lblLines = wrapTextLines(ctx, bar.label, Math.max(barW + 12, 86)).slice(0, 2);
       lblLines.forEach((lblLine, lIdx) => {
@@ -1230,7 +1351,7 @@ export function renderSceneFrame(
 
     if (bullets.length > 0) {
       const bx = isVertical ? padX : padX + chartW + 38;
-      const by = isVertical ? chartTop + chartH + (isDoc ? 92 : 66) : chartTop + 20;
+      const by = isVertical ? chartTop + chartH + 66 : chartTop + 20;
       const bw = isVertical ? contentWidth : width - bx - padX;
       drawStaggeredBullets(
         ctx,
@@ -1243,7 +1364,7 @@ export function renderSceneFrame(
         isDoc,
         inkPrimary,
         accentColor,
-        isDoc ? (isVertical ? 23 : 20) : 18,
+        isVertical ? 18 : 18,
         rc,
         sceneSeed + 95
       );
@@ -1262,7 +1383,7 @@ export function renderSceneFrame(
     const tlReveal = easeOutCubic((progress - 0.1) / 0.55);
 
     ctx.save();
-    ctx.font = `700 ${isVertical ? 28 : 28}px "Fraunces", Georgia, serif`;
+    ctx.font = `700 ${isVertical ? 28 : 28}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
     ctx.fillStyle = inkPrimary;
     const tlTitleLines = wrapTextLines(ctx, tlTitle, contentWidth).slice(0, 2);
     tlTitleLines.forEach((line, li) => {
@@ -1320,14 +1441,14 @@ export function renderSceneFrame(
           ctx.fill();
         }
 
-        ctx.font = `700 ${isDoc ? 32 : 20}px "JetBrains Mono", monospace`;
+        ctx.font = `700 20px "JetBrains Mono", monospace`;
         ctx.fillStyle = accentColor;
-        ctx.fillText(ev.year, spineX + 28, ny - 4);
+        ctx.fillText(ev.year, spineX + 26, ny - 4);
 
-        ctx.font = `500 ${isDoc ? 25 : 20}px "Plus Jakarta Sans", sans-serif`;
+        ctx.font = `500 20px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
         ctx.fillStyle = inkPrimary;
         const lines = wrapTextLines(ctx, ev.label, contentWidth - 106).slice(0, 2);
-        lines.forEach((l, li) => ctx.fillText(l, spineX + 28, ny + (isDoc ? 32 : 24) + li * (isDoc ? 32 : 26)));
+        lines.forEach((l, li) => ctx.fillText(l, spineX + 26, ny + 24 + li * 26));
         ctx.restore();
       });
     } else {
@@ -1385,41 +1506,21 @@ export function renderSceneFrame(
           ctx.strokeStyle = accentColor;
           ctx.lineWidth = 4;
           ctx.beginPath();
-          if (isDoc) {
-            ctx.shadowColor = accentColor;
-            ctx.shadowBlur = 18;
-          }
-          ctx.arc(nx, lineY, isDoc ? 14 : 11, 0, Math.PI * 2);
+          ctx.arc(nx, lineY, 11, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
-          ctx.shadowBlur = 0;
         }
 
-        const yrF = isDoc ? 30 : 20;
-        const lbF = isDoc ? 20 : 16;
-        const lbLH = isDoc ? 26 : 21;
-        if (isDoc) {
-          ctx.strokeStyle = accentColor;
-          ctx.globalAlpha = nodeAlpha * 0.5;
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(nx, lineY + (above ? -14 : 14));
-          ctx.lineTo(nx, lineY + (above ? -34 : 34));
-          ctx.stroke();
-          ctx.globalAlpha = nodeAlpha;
-        }
-        ctx.font = `700 ${yrF}px "JetBrains Mono", monospace`;
+        ctx.font = `700 20px "JetBrains Mono", monospace`;
         ctx.fillStyle = accentColor;
         ctx.textAlign = 'center';
-        ctx.fillText(ev.year, nx, above ? lineY - (isDoc ? 44 : 26) : lineY + (isDoc ? 62 : 38));
+        ctx.fillText(ev.year, nx, above ? lineY - 26 : lineY + 38);
 
-        ctx.font = `500 ${lbF}px "Plus Jakarta Sans", sans-serif`;
+        ctx.font = `500 16px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
         ctx.fillStyle = inkPrimary;
-        const lines = wrapTextLines(ctx, ev.label, isDoc ? 210 : 190).slice(0, 3);
+        const lines = wrapTextLines(ctx, ev.label, 190).slice(0, 3);
         lines.forEach((l, li) => {
-          const ly = above
-            ? lineY - (isDoc ? 78 : 54) - (lines.length - 1 - li) * lbLH
-            : lineY + (isDoc ? 98 : 64) + li * lbLH;
+          const ly = above ? lineY - 54 - (lines.length - 1 - li) * 21 : lineY + 64 + li * 21;
           ctx.fillText(l, nx, ly);
         });
         ctx.textAlign = 'left';
@@ -1432,28 +1533,37 @@ export function renderSceneFrame(
     const rightTitle = vData.rightTitle || 'Challenges';
     const leftPts = (vData.leftPoints || []).slice(0, 4);
     const rightPts = (vData.rightPoints || []).slice(0, 4);
+    const verdict = (vData.comparisonVerdict || '').trim();
 
     const leftEnter = easeOutCubic((progress - 0.06) / 0.24);
-    const rightEnter = easeOutCubic((progress - 0.18) / 0.26);
+    const rightEnter = easeOutCubic((progress - 0.16) / 0.26);
 
     const colGap = 24;
     const colW = isVertical ? contentWidth : (contentWidth - colGap) / 2;
-    const ptFont = isDoc ? (isVertical ? 26 : 23) : isVertical ? 19 : 18;
-    const ptLH = isDoc ? ptFont + 8 : isVertical ? 25 : 24;
-    const measureCol = (pts: string[]) => {
-      ctx.font = `600 ${ptFont}px "Plus Jakarta Sans", sans-serif`;
-      return (
-        92 +
-        pts.reduce((h, pt) => h + Math.min(2, wrapTextLines(ctx, pt, colW - 68).length) * ptLH + 14, 0) +
-        26
-      );
+    const footerReserve = verdict ? (isVertical ? 74 : 68) : 12;
+    const availH = stageHeight - footerReserve;
+    const maxColH = isVertical ? (availH - 22) / 2 : availH - 16;
+
+    // Measure actual bullet content so comparison boxes hug content proportionally instead of leaving 60% empty void
+    const measureColumnHeight = (points: string[], widthPx: number) => {
+      ctx.save();
+      ctx.font = `500 ${isVertical ? 19 : 19}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
+      let h = 84;
+      for (const pt of points) {
+        const lines = wrapTextLines(ctx, pt, widthPx - 78).slice(0, 3);
+        h += Math.max(1, lines.length) * (isVertical ? 25 : 26) + 20;
+      }
+      ctx.restore();
+      return Math.min(maxColH, Math.max(isVertical ? 230 : 280, h + 16));
     };
-    const maxColH = isVertical ? (stageHeight - 40) / 2 : stageHeight - 28;
-    const colH = isDoc
-      ? Math.min(maxColH, Math.max(isVertical ? 240 : 280, measureCol(leftPts), measureCol(rightPts)))
-      : maxColH;
-    const blockH = isVertical ? colH * 2 + 26 : colH;
-    const colTop = isDoc ? stageTop + Math.max(8, (stageHeight - blockH) * 0.42) : stageTop + 8;
+
+    const leftNeedH = measureColumnHeight(leftPts, colW);
+    const rightNeedH = measureColumnHeight(rightPts, colW);
+    const unifiedH = isVertical ? undefined : Math.max(leftNeedH, rightNeedH);
+    const leftH = isVertical ? leftNeedH : unifiedH!;
+    const rightH = isVertical ? rightNeedH : unifiedH!;
+    const totalStackH = isVertical ? leftH + 20 + rightH : leftH;
+    const startBlockY = stageTop + Math.max(8, (availH - totalStackH) / 2);
 
     const drawColumn = (
       x: number,
@@ -1468,7 +1578,7 @@ export function renderSceneFrame(
     ) => {
       ctx.save();
       ctx.globalAlpha = alpha;
-      if (!isDoc && rc) {
+      if (!effectiveDoc && rc) {
         rc.rectangle(x, y, w, h, {
           seed: colSeed,
           roughness: 1.15,
@@ -1487,18 +1597,18 @@ export function renderSceneFrame(
           hachureGap: 4,
         });
       } else {
-        ctx.fillStyle = isDoc ? '#1C2029' : '#FFFFFF';
-        ctx.strokeStyle = isDoc ? 'rgba(255,255,255,0.12)' : '#18181B';
-        ctx.lineWidth = isDoc ? 1.5 : 2;
-        drawRoundedRect(ctx, x, y, w, h, 10);
+        ctx.fillStyle = effectiveDoc ? docPanelBg : '#FFFFFF';
+        ctx.strokeStyle = effectiveDoc ? 'rgba(255,255,255,0.14)' : '#18181B';
+        ctx.lineWidth = effectiveDoc ? 1.5 : 2;
+        drawRoundedRect(ctx, x, y, w, h, 12);
         ctx.fill();
         ctx.stroke();
 
         ctx.fillStyle = accent;
-        ctx.fillRect(x, y, w, 4);
+        ctx.fillRect(x + 14, y, w - 28, 4);
       }
 
-      ctx.font = `700 ${isDoc ? (isVertical ? 30 : 28) : isVertical ? 23 : 22}px "Fraunces", Georgia, serif`;
+      ctx.font = `700 ${isVertical ? 23 : 23}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
       ctx.fillStyle = accent;
       let colHeader = title;
       const maxHeaderW = w - 48;
@@ -1508,62 +1618,556 @@ export function renderSceneFrame(
         }
         colHeader = `${colHeader.trimEnd()}…`;
       }
-      ctx.fillText(colHeader, x + 24, y + (isDoc ? 52 : 42));
+      ctx.fillText(colHeader, x + 24, y + 40);
 
-      let cursorY = y + (isDoc ? 100 : 80);
+      let cursorY = y + 72;
+      const rowStep = (h - 86) / Math.max(1, points.length);
       points.forEach((pt, pIdx) => {
-        const ptAlpha = easeOutCubic((progress - 0.08 - pIdx * 0.11) / 0.16);
+        const ptAlpha = easeOutCubic((progress - 0.06 - pIdx * 0.1) / 0.16);
+        if (cursorY > y + h - 22) return;
         ctx.save();
         ctx.globalAlpha = alpha * ptAlpha;
+
+        ctx.font = `500 ${isVertical ? 19 : 19}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
+        const lines = wrapTextLines(ctx, pt, w - 78).slice(0, 3);
+        const lineH = isVertical ? 25 : 26;
+        const rowBoxH = lines.length * lineH + 12;
+
+        ctx.fillStyle = effectiveDoc ? 'rgba(255,255,255,0.035)' : 'rgba(24,24,27,0.03)';
+        drawRoundedRect(ctx, x + 16, cursorY - 20, w - 32, rowBoxH, 8);
+        ctx.fill();
+
         ctx.fillStyle = accent;
-        ctx.font = `600 ${ptFont}px "Plus Jakarta Sans", sans-serif`;
-        ctx.fillText('•', x + 24, cursorY);
+        drawRoundedRect(ctx, x + 24, cursorY - 14, 20, 20, 5);
+        ctx.fill();
+        ctx.font = `700 12px "JetBrains Mono", monospace`;
+        ctx.fillStyle = effectiveDoc ? '#13161C' : '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.fillText(String(pIdx + 1), x + 34, cursorY);
+        ctx.textAlign = 'left';
+
+        ctx.font = `500 ${isVertical ? 19 : 19}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
         ctx.fillStyle = inkPrimary;
-        const lines = wrapTextLines(ctx, pt, w - 68).slice(0, 2);
-        lines.forEach((l) => {
-          ctx.fillText(l, x + 44, cursorY);
-          cursorY += ptLH;
+        lines.forEach((l, li) => {
+          ctx.fillText(l, x + 54, cursorY + li * lineH);
         });
-        cursorY += 14;
+        cursorY += Math.max(rowBoxH + 8, Math.min(rowStep, rowBoxH + 16));
         ctx.restore();
       });
       ctx.restore();
     };
 
-    drawColumn(padX, colTop, colW, colH, leftTitle, leftPts, secondaryColor, leftEnter, sceneSeed + 130);
+    drawColumn(padX, startBlockY, colW, leftH, leftTitle, leftPts, secondaryColor, leftEnter, sceneSeed + 130);
     if (isVertical) {
-      drawColumn(padX, colTop + colH + 26, colW, colH, rightTitle, rightPts, accentColor, rightEnter, sceneSeed + 140);
+      drawColumn(padX, startBlockY + leftH + 20, colW, rightH, rightTitle, rightPts, accentColor, rightEnter, sceneSeed + 140);
     } else {
-      drawColumn(padX + colW + colGap, colTop, colW, colH, rightTitle, rightPts, accentColor, rightEnter, sceneSeed + 140);
+      drawColumn(padX + colW + colGap, startBlockY, colW, rightH, rightTitle, rightPts, accentColor, rightEnter, sceneSeed + 140);
     }
 
-    if (isDoc) {
-      // "VS" badge where the two cards meet
-      const vsX = isVertical ? width / 2 : padX + colW + colGap / 2;
-      const vsY = isVertical ? colTop + colH + 13 : colTop + colH / 2;
-      const vsPop = easeOutBack((progress - 0.2) / 0.2);
-      if (vsPop > 0.01) {
-        ctx.save();
-        ctx.translate(vsX, vsY);
-        ctx.scale(vsPop, vsPop);
-        ctx.shadowColor = accentColor;
-        ctx.shadowBlur = 20;
-        ctx.fillStyle = '#13161C';
-        ctx.strokeStyle = accentColor;
-        ctx.lineWidth = 3;
+    if (verdict) {
+      const vy = startBlockY + totalStackH + 16;
+      ctx.save();
+      ctx.globalAlpha = easeOutCubic((progress - 0.35) / 0.25);
+      ctx.font = `600 ${isVertical ? 15 : 16}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
+      const vLines = wrapTextLines(ctx, `Key Takeaway: ${verdict}`, contentWidth - 36).slice(0, 2);
+      const boxH = vLines.length > 1 ? 56 : 44;
+      ctx.fillStyle = effectiveDoc ? 'rgba(245, 158, 11, 0.12)' : 'rgba(29, 78, 216, 0.08)';
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 1.4;
+      drawRoundedRect(ctx, padX, vy, contentWidth, boxH, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = inkPrimary;
+      vLines.forEach((vl, vi) => {
+        ctx.fillText(vl, padX + 18, vy + (vLines.length > 1 ? 22 + vi * 20 : 27));
+      });
+      ctx.restore();
+    }
+  } else if (vType === 'india_map') {
+    const mapTitle = vData.mapTitle || vData.headline || scene.chapterTitle;
+    const highlights = (vData.highlightedStates || []).slice(0, 8);
+    const pins = (vData.mapPins || []).slice(0, 6);
+    const focusRegion = vData.mapFocusRegion || 'all';
+
+    ctx.save();
+    ctx.font = `700 ${isVertical ? 28 : 28}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
+    ctx.fillStyle = inkPrimary;
+    const titleLines = wrapTextLines(ctx, mapTitle, contentWidth).slice(0, 2);
+    titleLines.forEach((line, li) => {
+      ctx.fillText(line, padX, stageTop + 26 + li * 34);
+    });
+    const extraOffset = titleLines.length > 1 ? 26 : 0;
+
+    const mapX = padX;
+    const mapY = stageTop + 54 + extraOffset;
+    const hasSideContent = bullets.length > 0 || highlights.length > 0;
+    const mapW = isVertical ? contentWidth : hasSideContent ? contentWidth * 0.52 : contentWidth * 0.72;
+    const mapH = (isVertical ? stageHeight * 0.50 : stageHeight - 76) - extraOffset;
+
+    // Frame behind authentic India GeoJSON canvas
+    ctx.fillStyle = effectiveDoc ? docPanelBg : '#F4EFE6';
+    ctx.strokeStyle = effectiveDoc ? 'rgba(255,255,255,0.14)' : '#18181B';
+    ctx.lineWidth = effectiveDoc ? 1.5 : 2;
+    drawRoundedRect(ctx, mapX, mapY, mapW, mapH, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    // Smooth Vox camera zoom toward region or highlighted states
+    let targetBounds: { minLon: number; maxLon: number; minLat: number; maxLat: number } = { ...INDIA_BOUNDS };
+    const matchedEntries = highlights
+      .map((h) => ({ item: h, geo: findIndiaState(h.state) }))
+      .filter((x): x is { item: typeof highlights[number]; geo: NonNullable<typeof x.geo> } => Boolean(x.geo));
+
+    if (focusRegion !== 'all') {
+      if (focusRegion === 'north') targetBounds = { minLon: 72, maxLon: 86, minLat: 23.5, maxLat: 37.2 };
+      else if (focusRegion === 'south') targetBounds = { minLon: 73.5, maxLon: 84.5, minLat: 7.5, maxLat: 20.5 };
+      else if (focusRegion === 'west') targetBounds = { minLon: 68, maxLon: 81.5, minLat: 15.5, maxLat: 30.2 };
+      else if (focusRegion === 'east') targetBounds = { minLon: 81.5, maxLon: 90, minLat: 17.5, maxLat: 28 };
+      else if (focusRegion === 'northeast') targetBounds = { minLon: 87.5, maxLon: 97.5, minLat: 21.5, maxLat: 29.8 };
+    } else if (matchedEntries.length >= 1 && matchedEntries.length <= 4) {
+      let minLon = 999, maxLon = -999, minLat = 999, maxLat = -999;
+      for (const m of matchedEntries) {
+        minLon = Math.min(minLon, m.geo.bbox[0]);
+        minLat = Math.min(minLat, m.geo.bbox[1]);
+        maxLon = Math.max(maxLon, m.geo.bbox[2]);
+        maxLat = Math.max(maxLat, m.geo.bbox[3]);
+      }
+      const padLon = Math.max(4.5, (maxLon - minLon) * 0.45);
+      const padLat = Math.max(4.5, (maxLat - minLat) * 0.45);
+      targetBounds = {
+        minLon: Math.max(INDIA_BOUNDS.minLon, minLon - padLon),
+        maxLon: Math.min(INDIA_BOUNDS.maxLon, maxLon + padLon),
+        minLat: Math.max(INDIA_BOUNDS.minLat, minLat - padLat),
+        maxLat: Math.min(INDIA_BOUNDS.maxLat, maxLat + padLat),
+      };
+    }
+
+    const zoomEase = easeInOutQuad(clamp01((progress - 0.12) / 0.42));
+    const activeBounds = {
+      minLon: INDIA_BOUNDS.minLon + (targetBounds.minLon - INDIA_BOUNDS.minLon) * zoomEase,
+      maxLon: INDIA_BOUNDS.maxLon + (targetBounds.maxLon - INDIA_BOUNDS.maxLon) * zoomEase,
+      minLat: INDIA_BOUNDS.minLat + (targetBounds.minLat - INDIA_BOUNDS.minLat) * zoomEase,
+      maxLat: INDIA_BOUNDS.maxLat + (targetBounds.maxLat - INDIA_BOUNDS.maxLat) * zoomEase,
+    };
+
+    const colorMap: Record<string, string> = {
+      amber: '#F59E0B',
+      crimson: '#F43F5E',
+      blue: '#38BDF8',
+      emerald: '#34D399',
+    };
+
+    const hlByStateName = new Map(matchedEntries.map((m) => [m.geo.name, m.item]));
+    const innerPad = 14;
+    ctx.save();
+    drawRoundedRect(ctx, mapX + 2, mapY + 2, mapW - 4, mapH - 4, 10);
+    ctx.clip();
+
+    // Base polygons for all 35 Indian States/UTs
+    for (const st of INDIA_STATES_GEO) {
+      const hl = hlByStateName.get(st.name);
+      const hlReveal = hl ? easeOutCubic((progress - 0.18) / 0.35) : 0;
+      const fillCol = hl
+        ? colorMap[hl.color || 'amber'] || accentColor
+        : effectiveDoc
+          ? 'rgba(255, 255, 255, 0.08)'
+          : '#E5DEC9';
+      const strokeCol = hl
+        ? '#FFFFFF'
+        : effectiveDoc
+          ? 'rgba(255, 255, 255, 0.25)'
+          : 'rgba(24, 24, 27, 0.35)';
+
+      ctx.beginPath();
+      for (const ring of st.rings) {
+        ring.forEach(([lon, lat], pIdx) => {
+          const pt = projectIndiaLonLat(
+            lon,
+            lat,
+            mapX + innerPad,
+            mapY + innerPad,
+            mapW - innerPad * 2,
+            mapH - innerPad * 2,
+            activeBounds
+          );
+          if (pIdx === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        });
+        ctx.closePath();
+      }
+      ctx.save();
+      if (hl) {
+        ctx.globalAlpha = 0.25 + 0.68 * hlReveal;
+      }
+      ctx.fillStyle = fillCol;
+      ctx.fill();
+      ctx.lineWidth = hl ? 1.8 : 0.85;
+      ctx.strokeStyle = strokeCol;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Floating value badges & geo pins with collision avoidance so labels never overlap
+    const placedBoxes: Array<{ x: number; y: number; w: number; h: number }> = [];
+    const findNonOverlappingPos = (desiredX: number, desiredY: number, bw: number, bh: number) => {
+      const minX = mapX + 8;
+      const maxX = Math.max(minX, mapX + mapW - bw - 8);
+      const minY = mapY + 8;
+      const maxY = Math.max(minY, mapY + mapH - bh - 8);
+      const offsets = [
+        [0, 0],
+        [0, -26],
+        [0, 26],
+        [-36, 0],
+        [36, 0],
+        [-28, -26],
+        [28, 26],
+        [0, -50],
+        [0, 50],
+      ];
+      for (const [ox, oy] of offsets) {
+        const cx = Math.max(minX, Math.min(maxX, desiredX + ox));
+        const cy = Math.max(minY, Math.min(maxY, desiredY + oy));
+        const collides = placedBoxes.some(
+          (b) => cx < b.x + b.w + 4 && cx + bw + 4 > b.x && cy < b.y + b.h + 3 && cy + bh + 3 > b.y
+        );
+        if (!collides) return { x: cx, y: cy };
+      }
+      return {
+        x: Math.max(minX, Math.min(maxX, desiredX)),
+        y: Math.max(minY, Math.min(maxY, desiredY)),
+      };
+    };
+
+    matchedEntries.forEach((m, idx) => {
+      const badgeReveal = easeOutBack((progress - 0.32 - idx * 0.06) / 0.22);
+      if (badgeReveal <= 0.02) return;
+      const pt = projectIndiaLonLat(
+        m.geo.center[0],
+        m.geo.center[1],
+        mapX + innerPad,
+        mapY + innerPad,
+        mapW - innerPad * 2,
+        mapH - innerPad * 2,
+        activeBounds
+      );
+      const shortName = m.geo.name.replace(' and ', ' & ').slice(0, 12);
+      const label = m.item.value ? `${shortName}: ${m.item.value}` : shortName;
+      ctx.save();
+      ctx.globalAlpha = clamp01(badgeReveal);
+      ctx.font = `700 11px "JetBrains Mono", monospace`;
+      const tw = ctx.measureText(label).width;
+      const bw = tw + 14;
+      const bh = 21;
+      const pos = findNonOverlappingPos(pt.x - bw / 2, pt.y - bh / 2, bw, bh);
+      placedBoxes.push({ x: pos.x, y: pos.y, w: bw, h: bh });
+      ctx.fillStyle = 'rgba(15, 18, 26, 0.90)';
+      ctx.strokeStyle = colorMap[m.item.color || 'amber'] || accentColor;
+      ctx.lineWidth = 1.4;
+      drawRoundedRect(ctx, pos.x, pos.y, bw, bh, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fillText(label, pos.x + 7, pos.y + 14);
+      ctx.restore();
+    });
+
+    // Optional animated Geo pins
+    pins.forEach((pin, pIdx) => {
+      const pinPop = easeOutBack((progress - 0.36 - pIdx * 0.08) / 0.22);
+      if (pinPop <= 0.02) return;
+      const pt = projectIndiaLonLat(
+        pin.lon,
+        pin.lat,
+        mapX + innerPad,
+        mapY + innerPad,
+        mapW - innerPad * 2,
+        mapH - innerPad * 2,
+        activeBounds
+      );
+      ctx.save();
+      ctx.globalAlpha = clamp01(pinPop);
+      ctx.fillStyle = accentColor;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 5.5 * clamp01(pinPop), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      const pinText = pin.label.slice(0, 18);
+      ctx.font = `700 10px "JetBrains Mono", monospace`;
+      const pw = ctx.measureText(pinText).width + 12;
+      const ph = 18;
+      const pinPos = findNonOverlappingPos(pt.x + 9, pt.y - 9, pw, ph);
+      placedBoxes.push({ x: pinPos.x, y: pinPos.y, w: pw, h: ph });
+      ctx.fillStyle = 'rgba(15, 18, 26, 0.85)';
+      drawRoundedRect(ctx, pinPos.x, pinPos.y, pw, ph, 4);
+      ctx.fill();
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fillText(pinText, pinPos.x + 6, pinPos.y + 13);
+      ctx.restore();
+    });
+
+    ctx.restore(); // clip
+
+    // Side / Bottom Data Breakdown Zone
+    const noteX = isVertical ? padX : mapX + mapW + 32;
+    const noteY = isVertical ? mapY + mapH + 26 : mapY + 8;
+    const noteW = isVertical ? contentWidth : width - noteX - padX;
+
+    if (highlights.length > 0) {
+      ctx.font = `600 12px "JetBrains Mono", monospace`;
+      let chipX = noteX;
+      let chipY = noteY;
+      highlights.slice(0, isVertical ? 4 : 6).forEach((hl, idx) => {
+        const col = colorMap[hl.color || 'amber'] || accentColor;
+        const text = hl.value ? `${hl.state} (${hl.value})` : hl.state;
+        const chipW = Math.min(noteW, ctx.measureText(text).width + 26);
+        if (chipX + chipW > noteX + noteW) {
+          chipX = noteX;
+          chipY += 28;
+        }
+        if (chipY < stageBottom - 36) {
+          ctx.fillStyle = effectiveDoc ? 'rgba(255,255,255,0.06)' : 'rgba(24,24,27,0.06)';
+          drawRoundedRect(ctx, chipX, chipY, chipW, 22, 6);
+          ctx.fill();
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.arc(chipX + 10, chipY + 11, 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = inkPrimary;
+          ctx.fillText(text, chipX + 20, chipY + 15);
+          chipX += chipW + 8;
+        }
+        void idx;
+      });
+      const listY = chipY + 52;
+      drawStaggeredBullets(
+        ctx,
+        bullets,
+        noteX,
+        listY,
+        noteW,
+        stageBottom - 16,
+        progress,
+        effectiveDoc,
+        inkPrimary,
+        accentColor,
+        isVertical ? 18 : 18,
+        rc,
+        sceneSeed + 185
+      );
+    } else if (bullets.length > 0) {
+      drawStaggeredBullets(
+        ctx,
+        bullets,
+        noteX,
+        noteY + 24,
+        noteW,
+        stageBottom - 16,
+        progress,
+        effectiveDoc,
+        inkPrimary,
+        accentColor,
+        18,
+        rc,
+        sceneSeed + 185
+      );
+    }
+    ctx.restore();
+  } else if (vType === 'flowchart') {
+    const flowTitle = vData.flowTitle || vData.headline || scene.chapterTitle;
+    const steps =
+      vData.flowSteps && vData.flowSteps.length >= 2
+        ? vData.flowSteps.slice(0, 5)
+        : (bullets.length > 0 ? bullets : ['Identify Core Cause', 'Policy Shift', 'Real Impact'])
+            .slice(0, 4)
+            .map((b, i, arr) => ({
+              step: b.split(/[:–-]/)[0].trim().slice(0, 36),
+              detail: b,
+              badge: `Step ${i + 1}`,
+              tone: i === arr.length - 1 ? ('accent' as const) : ('neutral' as const),
+            }));
+
+    ctx.save();
+    ctx.font = `700 ${isVertical ? 28 : 28}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
+    ctx.fillStyle = inkPrimary;
+    const fTitleLines = wrapTextLines(ctx, flowTitle, contentWidth).slice(0, 2);
+    fTitleLines.forEach((line, li) => {
+      ctx.fillText(line, padX, stageTop + 26 + li * 34);
+    });
+    const titleExtra = fTitleLines.length > 1 ? 26 : 0;
+
+    const flowTop = stageTop + 62 + titleExtra;
+    const flowAvailH = stageHeight - 76 - titleExtra;
+    const activeNodeIdx = Math.min(
+      steps.length - 1,
+      Math.floor(clamp01((progress - 0.08) / 0.72) * steps.length)
+    );
+
+    const drawArrow = (x1: number, y1: number, x2: number, y2: number, drawT: number) => {
+      if (drawT <= 0.02) return;
+      const cx = x1 + (x2 - x1) * drawT;
+      const cy = y1 + (y2 - y1) * drawT;
+      ctx.save();
+      ctx.strokeStyle = accentColor;
+      ctx.fillStyle = accentColor;
+      ctx.lineWidth = 3;
+      if (!effectiveDoc && rc) {
+        rc.line(x1, y1, cx, cy, { seed: sceneSeed + 201, roughness: 0.9, stroke: accentColor, strokeWidth: 3 });
+      } else {
         ctx.beginPath();
-        ctx.arc(0, 0, 30, 0, Math.PI * 2);
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(cx, cy);
+        ctx.stroke();
+      }
+      if (drawT > 0.75) {
+        const ang = Math.atan2(y2 - y1, x2 - x1);
+        const head = 10;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx - head * Math.cos(ang - 0.45), cy - head * Math.sin(ang - 0.45));
+        ctx.lineTo(cx - head * Math.cos(ang + 0.45), cy - head * Math.sin(ang + 0.45));
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    };
+
+    const drawNodeCard = (
+      nx: number,
+      ny: number,
+      nw: number,
+      nh: number,
+      st: typeof steps[number],
+      idx: number
+    ) => {
+      const nodeReveal = easeOutBack((progress - 0.06 - idx * 0.14) / 0.2);
+      if (nodeReveal <= 0.02) return;
+      const isActive = idx === activeNodeIdx;
+      const toneColor =
+        st.tone === 'alert' ? secondaryColor : st.tone === 'accent' || isActive ? accentColor : inkMuted;
+
+      ctx.save();
+      ctx.globalAlpha = clamp01(nodeReveal);
+      if (!effectiveDoc && rc) {
+        rc.rectangle(nx, ny, nw, nh, {
+          seed: sceneSeed + 220 + idx * 11,
+          roughness: isActive ? 1.15 : 0.85,
+          stroke: isActive ? accentColor : '#18181B',
+          strokeWidth: isActive ? 2.4 : 1.7,
+          fill: '#FFFFFF',
+          fillStyle: 'solid',
+        });
+      } else {
+        ctx.fillStyle = effectiveDoc ? (isActive ? '#242B38' : docPanelBg) : '#FFFFFF';
+        ctx.strokeStyle = isActive ? toneColor : effectiveDoc ? 'rgba(255,255,255,0.16)' : '#18181B';
+        ctx.lineWidth = isActive ? 2.4 : 1.5;
+        drawRoundedRect(ctx, nx, ny, nw, nh, 12);
         ctx.fill();
         ctx.stroke();
-        ctx.shadowBlur = 0;
-        ctx.font = `800 22px "JetBrains Mono", monospace`;
-        ctx.fillStyle = accentColor;
-        ctx.textAlign = 'center';
-        ctx.fillText('VS', 0, 8);
-        ctx.textAlign = 'left';
-        ctx.restore();
       }
+
+      // Badge + Title
+      const badgeText = (st.badge || `STEP ${idx + 1}`).toUpperCase();
+      ctx.font = `700 12px "JetBrains Mono", monospace`;
+      ctx.fillStyle = toneColor;
+      ctx.fillText(badgeText, nx + 18, ny + 26);
+
+      ctx.font = `700 ${isVertical ? 21 : 20}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
+      ctx.fillStyle = inkPrimary;
+      const sLines = wrapTextLines(ctx, st.step, nw - 36).slice(0, 2);
+      sLines.forEach((l, li) => ctx.fillText(l, nx + 18, ny + 54 + li * 25));
+
+      if (st.detail && st.detail !== st.step) {
+        ctx.font = `400 ${isVertical ? 16 : 15}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
+        ctx.fillStyle = inkMuted;
+        const dLines = wrapTextLines(ctx, st.detail, nw - 36).slice(0, 2);
+        const dy = ny + 54 + sLines.length * 25 + 6;
+        dLines.forEach((l, li) => {
+          if (dy + li * 21 < ny + nh - 10) {
+            ctx.fillText(l, nx + 18, dy + li * 21);
+          }
+        });
+      }
+      ctx.restore();
+    };
+
+    if (isVertical) {
+      const gapY = 34;
+      const nodeH = Math.min(138, (flowAvailH - gapY * (steps.length - 1)) / steps.length);
+      const totalH = steps.length * nodeH + (steps.length - 1) * gapY;
+      const sy = flowTop + Math.max(0, (flowAvailH - totalH) / 2);
+
+      steps.forEach((st, idx) => {
+        const ny = sy + idx * (nodeH + gapY);
+        drawNodeCard(padX, ny, contentWidth, nodeH, st, idx);
+        if (idx < steps.length - 1) {
+          const arrowT = clamp01((progress - 0.14 - idx * 0.15) / 0.14);
+          drawArrow(width / 2, ny + nodeH + 3, width / 2, ny + nodeH + gapY - 3, arrowT);
+        }
+      });
+    } else if (steps.length <= 3) {
+      const gapX = 40;
+      const nodeW = (contentWidth - gapX * (steps.length - 1)) / steps.length;
+      const nodeH = Math.min(230, flowAvailH * 0.56);
+      const ny = flowTop + 8;
+
+      steps.forEach((st, idx) => {
+        const nx = padX + idx * (nodeW + gapX);
+        drawNodeCard(nx, ny, nodeW, nodeH, st, idx);
+        if (idx < steps.length - 1) {
+          const arrowT = clamp01((progress - 0.14 - idx * 0.15) / 0.14);
+          drawArrow(nx + nodeW + 4, ny + nodeH / 2, nx + nodeW + gapX - 4, ny + nodeH / 2, arrowT);
+        }
+      });
+
+      if (bullets.length > 0 && flowAvailH - nodeH > 120) {
+        drawStaggeredBullets(
+          ctx,
+          bullets.slice(0, 2),
+          padX,
+          ny + nodeH + 46,
+          contentWidth,
+          stageBottom - 14,
+          progress,
+          effectiveDoc,
+          inkPrimary,
+          accentColor,
+          17,
+          rc,
+          sceneSeed + 250
+        );
+      }
+    } else {
+      // 4-5 steps: clean 2-row snake grid
+      const cols = Math.ceil(steps.length / 2);
+      const gapX = 36;
+      const gapY = 44;
+      const nodeW = (contentWidth - gapX * (cols - 1)) / cols;
+      const nodeH = Math.min(186, (flowAvailH - gapY) / 2);
+      const sy = flowTop + Math.max(0, (flowAvailH - (nodeH * 2 + gapY)) / 2);
+
+      steps.forEach((st, idx) => {
+        const row = idx < cols ? 0 : 1;
+        const col = row === 0 ? idx : idx - cols;
+        const nx = padX + col * (nodeW + gapX);
+        const ny = sy + row * (nodeH + gapY);
+        drawNodeCard(nx, ny, nodeW, nodeH, st, idx);
+
+        if (idx < steps.length - 1) {
+          const arrowT = clamp01((progress - 0.14 - idx * 0.13) / 0.12);
+          if (idx === cols - 1) {
+            // Connect end of row 1 down into row 2 start
+            drawArrow(nx + nodeW * 0.5, ny + nodeH + 4, padX + nodeW * 0.5, ny + nodeH + gapY - 4, arrowT);
+          } else {
+            drawArrow(nx + nodeW + 4, ny + nodeH / 2, nx + nodeW + gapX - 4, ny + nodeH / 2, arrowT);
+          }
+        }
+      });
     }
+    ctx.restore();
   } else {
     // vector_sketch — true stroke-by-stroke vector animation + pen tracking + multi-beat bullets
     const strokes: SampledStroke[] = getSampledStrokes(
@@ -1669,7 +2273,7 @@ export function renderSceneFrame(
       ctx.fillText(conceptTag.toUpperCase(), labelX, labelY - 18);
     }
 
-    ctx.font = `700 ${isVertical ? 32 : 34}px "Fraunces", Georgia, serif`;
+    ctx.font = `700 ${isVertical ? 32 : 34}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
     ctx.fillStyle = inkPrimary;
     const titleLines = wrapTextLines(ctx, sketchTitle, labelMaxW).slice(0, 2);
     titleLines.forEach((line, idx) => {
@@ -1700,8 +2304,11 @@ export function renderSceneFrame(
   // Close deterministic stage transition envelope
   ctx.restore();
 
-  // 4 & 5. Footer Strip: Source Citation (Right) + Keyword Strip (Left) with Zero Overlap Guarantee
-  let sourceDisplay = showSourceTags && scene.sourceCitation ? scene.sourceCitation.trim() : '';
+  // 4 & 5. Footer Strip: Source Citation / Photo Credit (Right) + Keyword Strip (Left) with Zero Overlap Guarantee
+  const fallbackPhotoCredit = isPhotoBackdrop && scene.imageCredit ? scene.imageCredit : '';
+  let sourceDisplay = showSourceTags && scene.sourceCitation
+    ? scene.sourceCitation.trim()
+    : fallbackPhotoCredit;
   let sourceReserve = 0;
   if (sourceDisplay) {
     ctx.save();
@@ -1742,7 +2349,7 @@ export function renderSceneFrame(
   }
 
   // 6. Real Pen-Tracking Hand in Whiteboard Mode
-  if (!isDoc && showHandInWhiteboard && activePenTip) {
+  if (!effectiveDoc && showHandInWhiteboard && activePenTip) {
     drawPenHand(ctx, activePenTip.x, activePenTip.y, 0.95);
   }
 
@@ -1758,12 +2365,12 @@ export function renderSceneFrame(
 
       ctx.save();
       let fontSize = isVertical ? 26 : 24;
-      ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+      ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
       const maxCaptionTextW = contentWidth - 52;
       let fullChunk = chunkWords.join(' ');
       while (fontSize > 17 && ctx.measureText(fullChunk).width > maxCaptionTextW) {
         fontSize -= 2;
-        ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+        ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
       }
 
       const spaceW = ctx.measureText(' ').width;
@@ -1790,7 +2397,7 @@ export function renderSceneFrame(
 
       chunkWords.forEach((w, wi) => {
         const isCurrent = wi === localActiveIdx;
-        ctx.font = `${isCurrent ? 700 : 600} ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+        ctx.font = `${isCurrent ? 700 : 600} ${fontSize}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
         ctx.fillStyle = isCurrent ? '#F59E0B' : '#FFFFFF';
         ctx.fillText(w, wordX, textY);
         wordX += wordWidths[wi] + spaceW;

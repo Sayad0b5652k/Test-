@@ -1,28 +1,39 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Cloud,
   Copy,
+  Cpu,
   Download,
+  ExternalLink,
   Film,
   ImagePlus,
   Loader2,
+  RotateCcw,
+  Share2,
   ShieldCheck,
   Sparkles,
   Wand2,
   XCircle,
 } from 'lucide-react';
 import {
+  ExportResolution,
   SceneAudioAsset,
   StoryboardProject,
   StudioAudioSettings,
 } from '../types/studio';
 import {
+  ExportCapabilities,
   ExportProgress,
   ExportQualityMode,
   exportProjectVideo,
-  isLikelyMobileDevice,
+  fetchExportCapabilities,
   supportsWebCodecsMp4,
 } from '../engine/videoExporter';
+import { getCanvasDimensions } from '../engine/canvasRenderer';
 import { isAiVoiceOutdated } from '../audio/voiceStudio';
 
 interface ExportAndPolicyKitProps {
@@ -41,23 +52,48 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
   onUpdateThumbnailImage,
 }) => {
   const [selectedPart, setSelectedPart] = useState<'all' | 'test1' | number>('all');
-  const [qualityMode, setQualityMode] = useState<ExportQualityMode>(() =>
-    isLikelyMobileDevice() ? 'safe_mobile' : 'desktop_mp4'
-  );
+  const [showSplitParts, setShowSplitParts] = useState(false);
+  const [resolution, setResolution] = useState<ExportResolution>('1080p');
+  const [capabilities, setCapabilities] = useState<ExportCapabilities>({
+    cloudFfmpeg: true,
+    maxResolution: '2160p',
+  });
+  const [qualityMode, setQualityMode] = useState<ExportQualityMode>('cloud_mp4');
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [showVideoPreview, setShowVideoPreview] = useState(false);
   const [downloadResult, setDownloadResult] = useState<{
-    url: string;
+    downloadUrl: string;
+    serverDownloadUrl?: string;
+    previewUrl: string;
+    blob?: Blob;
+    isObjectUrl: boolean;
     filename: string;
     ext: 'mp4' | 'webm';
     sizeMb: string;
+    resolutionLabel: string;
   } | null>(null);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [linkCopied, setLinkCopied] = useState(false);
   const [appliedHookIdx, setAppliedHookIdx] = useState<number | null>(null);
   const [thumbBusy, setThumbBusy] = useState(false);
   const [thumbError, setThumbError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchExportCapabilities().then((caps) => {
+      if (!active) return;
+      setCapabilities(caps);
+      if (!caps.cloudFfmpeg) {
+        setQualityMode(supportsWebCodecsMp4() ? 'browser_mp4' : 'safe_mobile');
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const chapterParts = useMemo(() => {
     const chunkSize = 5;
@@ -95,57 +131,80 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
     .map((s, i) => ({ scene: s, number: activeRange.startIdx + i + 1 }))
     .filter(({ scene }) => isAiVoiceOutdated(scene.narration, audioAssets[scene.id]));
 
+  const outputDims = getCanvasDimensions(project.aspectRatio, resolution);
+
   const handleStartExport = async () => {
     setExportError(null);
+    setSaveNotice(null);
+    setLinkCopied(false);
     setShowVideoPreview(false);
-    if (downloadResult) {
-      URL.revokeObjectURL(downloadResult.url);
-      setDownloadResult(null);
+    if (downloadResult?.isObjectUrl) {
+      URL.revokeObjectURL(downloadResult.downloadUrl);
     }
+    setDownloadResult(null);
+
+    const safeSlug =
+      project.title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '')
+        .slice(0, 40) || 'varnan-explainer';
+    const partSuffix =
+      selectedPart === 'all'
+        ? ''
+        : selectedPart === 'test1'
+          ? '-scene1'
+          : `-part${selectedPart + 1}`;
+    const targetMp4Name = `${safeSlug}-${resolution}${partSuffix}.mp4`;
 
     const controller = new AbortController();
     abortRef.current = controller;
 
     try {
-      const { blob, ext } = await exportProjectVideo({
+      const result = await exportProjectVideo({
         project,
         sceneRange: activeRange,
         audioAssets,
         settings,
         qualityMode,
+        resolution,
+        downloadFilename: targetMp4Name,
         onProgress: setProgress,
         abortSignal: controller.signal,
       });
 
-      const url = URL.createObjectURL(blob);
-      const safeSlug =
-        project.title
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/(^-|-$)/g, '')
-          .slice(0, 40) || 'varnan-explainer';
-      const partSuffix =
-        selectedPart === 'all'
-          ? ''
-          : selectedPart === 'test1'
-            ? '-scene1'
-            : `-part${selectedPart + 1}`;
-      const filename = `${safeSlug}${partSuffix}.${ext}`;
-      const sizeMb = (blob.size / (1024 * 1024)).toFixed(2);
+      const filename =
+        result.ext === 'mp4'
+          ? targetMp4Name
+          : targetMp4Name.replace(/\.mp4$/i, `.${result.ext}`);
+      const sizeMb =
+        result.sizeBytes > 0
+          ? (result.sizeBytes / (1024 * 1024)).toFixed(2)
+          : 'Ready';
 
-      setDownloadResult({ url, filename, ext, sizeMb });
+      setDownloadResult({
+        downloadUrl: result.downloadUrl,
+        serverDownloadUrl: result.serverDownloadUrl,
+        previewUrl: result.previewUrl,
+        blob: result.blob,
+        isObjectUrl: result.isObjectUrl,
+        filename,
+        ext: result.ext,
+        sizeMb,
+        resolutionLabel: `${outputDims.width}×${outputDims.height}`,
+      });
       setProgress(null);
 
-      // Gentle download trigger; explicit button also stays visible for mobile WebViews
+      // Auto-trigger download on desktop browsers; mobile users can use Save / Share / Direct Link below
       try {
         const a = document.createElement('a');
-        a.href = url;
+        a.href = result.downloadUrl;
         a.download = filename;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
       } catch {
-        // User can tap Save Video File button below
+        // Explicit Save / Share buttons remain visible below
       }
     } catch (err) {
       setProgress(null);
@@ -156,6 +215,111 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
       }
     } finally {
       abortRef.current = null;
+    }
+  };
+
+  const handleSaveVideoFile = async () => {
+    if (!downloadResult) return;
+    setSaveNotice(null);
+    const mimeType = downloadResult.ext === 'mp4' ? 'video/mp4' : 'video/webm';
+
+    const winWithPicker = window as unknown as {
+      showSaveFilePicker?: (options: {
+        suggestedName?: string;
+        types?: { description?: string; accept: Record<string, string[]> }[];
+      }) => Promise<{
+        createWritable: () => Promise<{
+          write: (data: Blob) => Promise<void>;
+          close: () => Promise<void>;
+        }>;
+      }>;
+    };
+
+    if (typeof winWithPicker.showSaveFilePicker === 'function') {
+      try {
+        const fileHandle = await winWithPicker.showSaveFilePicker({
+          suggestedName: downloadResult.filename,
+          types: [
+            {
+              description: 'Video File',
+              accept: { [mimeType]: [`.${downloadResult.ext}`] },
+            },
+          ],
+        });
+        const fileBlob =
+          downloadResult.blob || (await (await fetch(downloadResult.downloadUrl)).blob());
+        const writable = await fileHandle.createWritable();
+        await writable.write(fileBlob);
+        await writable.close();
+        setSaveNotice(`Saved "${downloadResult.filename}" to your device.`);
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return;
+        }
+        // Embedded iframes may restrict File System Access API; fall through to anchor download
+      }
+    }
+
+    try {
+      const a = document.createElement('a');
+      a.href = downloadResult.downloadUrl;
+      a.download = downloadResult.filename;
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      if (downloadResult.serverDownloadUrl) {
+        setSaveNotice(
+          'Download started. If your phone browser blocks in-frame saves, tap "Share to Phone" or "Open Direct Link".'
+        );
+      }
+    } catch {
+      setSaveNotice('Tap "Share to Phone" or "Open Direct Link" to save directly on mobile.');
+    }
+  };
+
+  const handleShareToPhone = async () => {
+    if (!downloadResult?.blob) return;
+    setSaveNotice(null);
+    const mimeType = downloadResult.ext === 'mp4' ? 'video/mp4' : 'video/webm';
+    const videoFile = new File([downloadResult.blob], downloadResult.filename, {
+      type: mimeType,
+    });
+
+    if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+      setSaveNotice('Share sheet unavailable in this browser. Tap "Open Direct Link".');
+      return;
+    }
+
+    if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [videoFile] })) {
+      setSaveNotice('This browser blocked file sharing. Tap "Open Direct Link" to download.');
+      return;
+    }
+
+    try {
+      await navigator.share({
+        files: [videoFile],
+        title: downloadResult.filename,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      setSaveNotice(
+        'In-frame share blocked by browser. Tap "Open Direct Link" to save in a clean tab.'
+      );
+    }
+  };
+
+  const handleCopyDownloadLink = async () => {
+    const rawUrl = downloadResult?.serverDownloadUrl;
+    if (!rawUrl) return;
+    const absUrl = rawUrl.startsWith('http') ? rawUrl : `${window.location.origin}${rawUrl}`;
+    try {
+      await navigator.clipboard.writeText(absUrl);
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2200);
+    } catch {
+      setSaveNotice(`Direct link: ${absUrl}`);
     }
   };
 
@@ -279,15 +443,35 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
 
   const voicedCount = project.scenes.filter((s) => Boolean(audioAssets[s.id])).length;
 
+  const diversityMetrics = useMemo(() => {
+    const uniqueLayouts = new Set(project.scenes.map((s) => s.visualType)).size;
+    const photoBackedCount = project.scenes.filter((s) => Boolean(s.imageDataUrl)).length;
+    const hasConsecutiveRepeat = project.scenes.some(
+      (s, i) => i > 0 && project.scenes[i - 1].visualType === s.visualType
+    );
+    return {
+      uniqueLayouts,
+      photoBackedCount,
+      hasConsecutiveRepeat,
+      themeName: project.visualTheme || 'obsidian',
+    };
+  }, [project.scenes, project.visualTheme]);
+
+  const resolutionChoices: { id: ExportResolution; label: string; tag: string; fps: string }[] = [
+    { id: '720p', label: '720p HD', tag: 'Fastest', fps: '24 fps' },
+    { id: '1080p', label: '1080p Full HD', tag: 'Recommended', fps: '24 fps' },
+    { id: '2160p', label: '2160p 4K', tag: 'Ultra Crisp', fps: '24 fps' },
+  ];
+
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-      {/* Left: Crash-Free Video Export & Chapter Splitter */}
+      {/* Left: 1-Click High-Quality Video Export */}
       <div className="flex flex-col gap-5 lg:col-span-7">
         <div className="rounded-xl border border-zinc-200/90 bg-white p-6">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-200/70 pb-4">
             <div>
               <p className="text-xs font-medium text-accent">
-                Zero-Crash Video Renderer
+                1-Click Full Video MP4 Renderer
               </p>
               <h2 className="font-editorial mt-1 text-2xl font-semibold text-zinc-900">
                 Render & Download Video
@@ -298,6 +482,46 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
             </span>
           </div>
 
+          {/* Video Quality / Resolution Selector */}
+          <div className="mt-4">
+            <label className="mb-2 block text-xs font-semibold text-zinc-800">
+              Video Resolution
+            </label>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {resolutionChoices.map((rc) => {
+                const dims = getCanvasDimensions(project.aspectRatio, rc.id);
+                const selected = resolution === rc.id;
+                return (
+                  <button
+                    key={rc.id}
+                    type="button"
+                    disabled={Boolean(progress)}
+                    onClick={() => setResolution(rc.id)}
+                    className={`rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                      selected
+                        ? 'border-accent bg-selected'
+                        : 'border-zinc-200 bg-panel hover:bg-zinc-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-semibold text-zinc-900">{rc.label}</span>
+                      <span
+                        className={`text-[10px] font-semibold ${
+                          selected ? 'text-accent' : 'text-zinc-500'
+                        }`}
+                      >
+                        {rc.tag}
+                      </span>
+                    </div>
+                    <p className="font-mono-nums mt-0.5 text-[11px] text-zinc-600">
+                      {dims.width}×{dims.height} · {rc.fps}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Engine Mode Selector */}
           <div className="mt-4">
             <label className="mb-2 block text-xs font-semibold text-zinc-800">
@@ -306,102 +530,57 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button
                 type="button"
-                disabled={Boolean(progress)}
-                onClick={() => setQualityMode('safe_mobile')}
-                className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
-                  qualityMode === 'safe_mobile'
+                disabled={Boolean(progress) || !capabilities.cloudFfmpeg}
+                onClick={() => setQualityMode('cloud_mp4')}
+                className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors disabled:opacity-50 ${
+                  qualityMode === 'cloud_mp4'
                     ? 'border-accent bg-selected'
                     : 'border-zinc-200 bg-panel hover:bg-zinc-100'
                 }`}
               >
-                <p className="text-xs font-semibold text-zinc-900">
-                  Mobile-Safe Mode (Recommended on Phone)
-                </p>
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900">
+                  <Cloud className="h-3.5 w-3.5 text-accent" />
+                  Cloud Server MP4 (Zero Crash)
+                </div>
                 <p className="mt-0.5 text-[11px] text-zinc-600">
-                  540p/960p @ 24fps · Low RAM · Prevents phone browser crashes
+                  Server FFmpeg H.264/AAC · 0% phone RAM · Safe for full 1080p & 4K
                 </p>
               </button>
 
               <button
                 type="button"
                 disabled={Boolean(progress) || !supportsWebCodecsMp4()}
-                onClick={() => setQualityMode('desktop_mp4')}
+                onClick={() => setQualityMode('browser_mp4')}
                 className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors disabled:opacity-50 ${
-                  qualityMode === 'desktop_mp4'
+                  qualityMode === 'browser_mp4'
                     ? 'border-accent bg-selected'
                     : 'border-zinc-200 bg-panel hover:bg-zinc-100'
                 }`}
               >
-                <p className="text-xs font-semibold text-zinc-900">
-                  Desktop HD MP4 (720p @ 30fps)
-                </p>
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900">
+                  <Cpu className="h-3.5 w-3.5 text-accent" />
+                  Browser GPU MP4 (Fast Hardware)
+                </div>
                 <p className="mt-0.5 text-[11px] text-zinc-600">
-                  Fast WebCodecs H.264/AAC · Best on laptop/PC
+                  Uses device hardware encoder + disk stream · Auto-falls back if busy
                 </p>
               </button>
             </div>
           </div>
 
-          {/* Export Scope Selection */}
-          <div className="mt-5">
-            <label className="mb-2 block text-xs font-semibold text-zinc-800">
-              Export Range
-            </label>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={Boolean(progress)}
-                onClick={() => setSelectedPart('test1')}
-                className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  selectedPart === 'test1'
-                    ? 'border-accent bg-selected text-accent'
-                    : 'border-zinc-200 bg-panel text-zinc-700 hover:bg-zinc-100'
-                }`}
-              >
-                Quick Test (Scene 1)
-              </button>
-
-              <button
-                type="button"
-                disabled={Boolean(progress)}
-                onClick={() => setSelectedPart('all')}
-                className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  selectedPart === 'all'
-                    ? 'border-accent bg-selected text-accent'
-                    : 'border-zinc-200 bg-panel text-zinc-700 hover:bg-zinc-100'
-                }`}
-              >
-                Full Video ({project.scenes.length} Scenes)
-              </button>
-
-              {chapterParts.length > 1 &&
-                chapterParts.map((part, idx) => (
-                  <button
-                    key={part.label}
-                    type="button"
-                    disabled={Boolean(progress)}
-                    onClick={() => setSelectedPart(idx)}
-                    className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      selectedPart === idx
-                        ? 'border-accent bg-selected text-accent'
-                        : 'border-zinc-200 bg-panel text-zinc-700 hover:bg-zinc-100'
-                    }`}
-                  >
-                    {part.label}
-                  </button>
-                ))}
-            </div>
-          </div>
-
-          {/* Render Action */}
-          <div className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-panel p-4">
+          {/* Primary 1-Click Full Video Summary & Action */}
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-panel p-4">
             <div>
               <p className="text-xs font-semibold text-zinc-900">
-                Selected Output: {activeRange.endIdx - activeRange.startIdx + 1} Scene(s)
+                {selectedPart === 'all'
+                  ? `Full Video (${project.scenes.length} Scenes · Single MP4)`
+                  : selectedPart === 'test1'
+                    ? 'Quick Preview Clip (Scene 1 Only)'
+                    : chapterParts[selectedPart]?.label || `Part ${selectedPart + 1}`}
               </p>
               <p className="font-mono-nums mt-0.5 text-xs text-zinc-500">
-                Duration ~{estimatedDuration.toFixed(1)}s ·{' '}
-                {qualityMode === 'safe_mobile' ? 'Low-RAM Recorder' : 'H.264 MP4'}
+                {outputDims.width}×{outputDims.height} MP4 · ~{estimatedDuration.toFixed(1)}s ·{' '}
+                {qualityMode === 'cloud_mp4' ? 'Cloud FFmpeg' : 'Browser GPU'}
               </p>
             </div>
 
@@ -414,6 +593,15 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
                 <XCircle className="h-4 w-4" />
                 Cancel Render
               </button>
+            ) : downloadResult ? (
+              <button
+                type="button"
+                onClick={handleStartExport}
+                className="flex items-center gap-2 rounded-lg border border-zinc-300 bg-white px-4 py-2 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                {selectedPart === 'all' ? `Re-Render ${resolution} MP4` : 'Re-Render Clip'}
+              </button>
             ) : (
               <button
                 type="button"
@@ -421,8 +609,73 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
                 className="flex items-center gap-2 rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-accent-hover whitespace-nowrap shrink-0"
               >
                 <Film className="h-4 w-4" />
-                Render Video
+                {selectedPart === 'all' ? `Render ${resolution} MP4` : 'Render Selected Clip'}
               </button>
+            )}
+          </div>
+
+          {/* Optional Single-Scene Test / Split Parts Toggle */}
+          <div className="mt-3">
+            <button
+              type="button"
+              onClick={() => setShowSplitParts((v) => !v)}
+              className="flex items-center gap-1.5 text-xs font-medium text-zinc-500 hover:text-zinc-800"
+            >
+              {showSplitParts ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+              {selectedPart === 'all'
+                ? 'Optional: Export Scene 1 Test or Split Chapters'
+                : 'Change Export Scope (Currently Partial)'}
+            </button>
+
+            {showSplitParts && (
+              <div className="mt-2.5 flex flex-wrap gap-2 rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-3">
+                <button
+                  type="button"
+                  disabled={Boolean(progress)}
+                  onClick={() => setSelectedPart('all')}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    selectedPart === 'all'
+                      ? 'border-accent bg-selected text-accent'
+                      : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100'
+                  }`}
+                >
+                  Full Video ({project.scenes.length} Scenes)
+                </button>
+
+                <button
+                  type="button"
+                  disabled={Boolean(progress)}
+                  onClick={() => setSelectedPart('test1')}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    selectedPart === 'test1'
+                      ? 'border-accent bg-selected text-accent'
+                      : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100'
+                  }`}
+                >
+                  Quick Test (Scene 1)
+                </button>
+
+                {chapterParts.length > 1 &&
+                  chapterParts.map((part, idx) => (
+                    <button
+                      key={part.label}
+                      type="button"
+                      disabled={Boolean(progress)}
+                      onClick={() => setSelectedPart(idx)}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        selectedPart === idx
+                          ? 'border-accent bg-selected text-accent'
+                          : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100'
+                      }`}
+                    >
+                      {part.label}
+                    </button>
+                  ))}
+              </div>
             )}
           </div>
 
@@ -440,18 +693,27 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
 
           {progress && (
             <div className="mt-4 rounded-lg border border-zinc-200 bg-white p-4">
-              <div className="flex items-center justify-between text-xs font-medium text-zinc-800">
+              <div className="flex items-center justify-between gap-2 text-xs font-medium text-zinc-800">
                 <span className="flex items-center gap-2">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-                  {progress.phase === 'preparing'
-                    ? 'Preparing scene images...'
-                    : progress.phase === 'mixing_audio'
-                      ? 'Mastering Voice, SFX & Ambient BGM...'
-                      : progress.phase === 'finalizing'
-                        ? 'Finalizing Video File...'
-                        : `Rendering Frame ${progress.currentFrame} of ${progress.totalFrames}`}
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+                  <span>
+                    {progress.detail
+                      ? progress.detail
+                      : progress.phase === 'preparing'
+                        ? 'Preparing scene media...'
+                        : progress.phase === 'mixing_audio'
+                          ? 'Mastering Voice, SFX & Ambient BGM...'
+                          : progress.phase === 'uploading'
+                            ? 'Sending compressed audio to cloud renderer...'
+                            : progress.phase === 'finalizing'
+                              ? 'Finalizing FastStart MP4...'
+                              : `Rendering ${resolution} Frame ${progress.currentFrame} of ${progress.totalFrames}`}
+                    {typeof progress.etaSec === 'number' && progress.etaSec > 0
+                      ? ` · ~${progress.etaSec}s left`
+                      : ''}
+                  </span>
                 </span>
-                <span className="font-mono-nums font-semibold text-accent">
+                <span className="font-mono-nums shrink-0 font-semibold text-accent">
                   {progress.percent}%
                 </span>
               </div>
@@ -470,35 +732,85 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
 
           {downloadResult && (
             <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-xs font-semibold text-emerald-900">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-700" />
-                  <span>
-                    Ready: {downloadResult.filename} ({downloadResult.sizeMb} MB)
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
+              <div className="flex items-start gap-2 text-xs font-semibold text-emerald-900">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                <span className="min-w-0 break-words">
+                  Ready: <span className="break-all">{downloadResult.filename}</span> ·{' '}
+                  {downloadResult.resolutionLabel} (
+                  {downloadResult.sizeMb === 'Ready' ? 'MP4 Ready' : `${downloadResult.sizeMb} MB`})
+                </span>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSaveVideoFile}
+                  className="flex items-center gap-1.5 rounded-lg btn-action px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Save Video
+                </button>
+
+                {downloadResult.blob &&
+                  typeof navigator !== 'undefined' &&
+                  typeof navigator.share === 'function' && (
+                    <button
+                      type="button"
+                      onClick={handleShareToPhone}
+                      className="flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-50 whitespace-nowrap shrink-0"
+                    >
+                      <Share2 className="h-3.5 w-3.5 text-emerald-700" />
+                      Share / Save to Phone
+                    </button>
+                  )}
+
+                {downloadResult.serverDownloadUrl && (
+                  <a
+                    href={downloadResult.serverDownloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 whitespace-nowrap shrink-0"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5 text-zinc-600" />
+                    Open Direct Link
+                  </a>
+                )}
+
+                {downloadResult.serverDownloadUrl && (
                   <button
                     type="button"
-                    onClick={() => setShowVideoPreview((v) => !v)}
-                    className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50"
+                    onClick={handleCopyDownloadLink}
+                    className="flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 whitespace-nowrap shrink-0"
                   >
-                    {showVideoPreview ? 'Hide Player' : 'Preview File'}
+                    {linkCopied ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-700" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5 text-zinc-600" />
+                    )}
+                    {linkCopied ? 'Copied' : 'Copy Link'}
                   </button>
-                  <a
-                    href={downloadResult.url}
-                    download={downloadResult.filename}
-                    className="flex items-center gap-1.5 rounded-lg btn-action px-3.5 py-2 text-xs font-semibold"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Save Video
-                  </a>
-                </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowVideoPreview((v) => !v)}
+                  className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 whitespace-nowrap shrink-0"
+                >
+                  {showVideoPreview ? 'Hide Player' : 'Preview File'}
+                </button>
               </div>
+
+              {saveNotice && (
+                <p className="mt-2.5 break-all text-[11px] font-medium leading-relaxed text-emerald-900">
+                  {saveNotice}
+                </p>
+              )}
+
               {showVideoPreview && (
                 <video
-                  src={downloadResult.url}
+                  src={downloadResult.previewUrl}
                   controls
+                  playsInline
                   className="mt-3 max-h-[300px] w-full rounded-lg bg-black"
                 />
               )}
@@ -663,7 +975,19 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
                   : 'Not Required (2D Graphics)'}
               </dd>
             </div>
+            <div className="flex items-center justify-between gap-2 border-b border-zinc-200/60 pb-2">
+              <dt className="text-zinc-600">Visual Variety (Anti-Template)</dt>
+              <dd className="font-mono-nums font-semibold text-zinc-900">
+                {diversityMetrics.uniqueLayouts} layouts · {diversityMetrics.photoBackedCount} real photos
+              </dd>
+            </div>
           </dl>
+
+          {diversityMetrics.hasConsecutiveRepeat && (
+            <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-800">
+              Tip: Two back-to-back scenes share the same layout. Switch one in Studio → Visual for higher retention & template safety.
+            </p>
+          )}
 
           <ul className="mt-4 flex flex-col gap-2.5 text-xs leading-relaxed text-zinc-600">
             {project.policyGuide.monetizationSafetyNotes.map((note, idx) => (
@@ -691,7 +1015,7 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
               </button>
             </div>
             <p className="mt-1 text-[11px] text-zinc-500">
-              Wikimedia Commons photos need credit. Paste this in your video description.
+              Wikimedia Commons & Openverse CC photos need credit. Paste this in your video description.
             </p>
             <pre className="mt-3 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-panel p-3 text-[11px] leading-relaxed text-zinc-700">
               {creditsText}

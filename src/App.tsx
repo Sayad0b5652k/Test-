@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  AiDirectorChatResponse,
   AspectRatio,
   SceneAudioAsset,
   StoryboardProject,
@@ -7,6 +8,7 @@ import {
   StudioAudioSettings,
   TtsVoiceName,
   VisualStyle,
+  VisualThemePreset,
 } from './types/studio';
 import {
   SAMPLE_POLITICAL_PROJECT,
@@ -29,8 +31,10 @@ import {
   deleteSceneAudio,
   loadCustomBgm,
   loadProjectAudio,
+  loadProjectImages,
   pruneAudioExcept,
   saveSceneAudio,
+  saveSceneImage,
 } from './audio/audioStore';
 
 type StudioTab = 'create' | 'studio' | 'teleprompter' | 'export';
@@ -130,6 +134,7 @@ export default function App() {
   } | null>(null);
   const [isExpanding, setIsExpanding] = useState(false);
   const [autoPhotosBusy, setAutoPhotosBusy] = useState(false);
+  const [directorUndoStack, setDirectorUndoStack] = useState<StoryboardProject[]>([]);
   // bumped when a project/sample is (re)loaded so saved voices are restored even if the project id is unchanged
   const [audioReloadTick, setAudioReloadTick] = useState(0);
 
@@ -162,15 +167,52 @@ export default function App() {
     }
   }, [project]);
 
-  // Restore saved voices (IndexedDB) for the active project after a reload or project switch
+  // Restore saved voices AND photos (IndexedDB) for the active project after a reload or project switch
+  const photoFetchEpochRef = useRef(0);
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const stored = await loadProjectAudio(project.id);
+      const [storedAudio, storedImages] = await Promise.all([
+        loadProjectAudio(project.id),
+        loadProjectImages(project.id),
+      ]);
       if (cancelled) return;
+
+      if (storedImages.length > 0) {
+        const imgMap = new Map(storedImages.map((img) => [img.sceneId, img]));
+        setProject((prev) => {
+          if (prev.id !== project.id) return prev;
+          let changed = false;
+          const nextScenes = prev.scenes.map((sc) => {
+            if (sc.imageDataUrl) return sc;
+            const rec = imgMap.get(sc.id);
+            if (!rec) return sc;
+            changed = true;
+            return {
+              ...sc,
+              imageDataUrl: rec.imageDataUrl,
+              imageCredit: rec.imageCredit || sc.imageCredit,
+              imageSourceUrl: rec.imageSourceUrl || sc.imageSourceUrl,
+            };
+          });
+          return changed ? { ...prev, scenes: nextScenes } : prev;
+        });
+      } else {
+        const needsBackdropOrPhoto = project.scenes.some(
+          (sc) =>
+            !sc.imageDataUrl &&
+            Boolean(sc.visualData.imageQuery?.trim()) &&
+            (sc.visualData.backdropMode === 'photo_backdrop' ||
+              ['split_dossier', 'news_clipping', 'hook_title', 'highlighter_quote'].includes(sc.visualType))
+        );
+        if (needsBackdropOrPhoto) {
+          void fetchPhotosForScenes(project.id, project.scenes, true);
+        }
+      }
+
       const validSceneIds = new Set(project.scenes.map((s) => s.id));
       const restored: Record<string, SceneAudioAsset> = {};
-      for (const rec of stored) {
+      for (const rec of storedAudio) {
         if (!validSceneIds.has(rec.sceneId)) continue;
         try {
           const rawBuf = await decodeBlobAudio(rec.blob);
@@ -215,28 +257,134 @@ export default function App() {
     }
   }, [project.scenes.length, selectedSceneIndex]);
 
+  const handleUpdateScene = (sceneId: string, patch: Partial<StoryboardScene>) => {
+    setProject((prev) => {
+      const nextScenes = prev.scenes.map((sc) => (sc.id === sceneId ? { ...sc, ...patch } : sc));
+      if (patch.imageDataUrl) {
+        saveSceneImage(prev.id, sceneId, patch.imageDataUrl, patch.imageCredit, patch.imageSourceUrl);
+      }
+      return { ...prev, scenes: nextScenes };
+    });
+  };
+
+  const fetchPhotosForScenes = async (targetProjectId: string, targetScenes: StoryboardScene[], silentOnEmpty = false) => {
+    const epoch = ++photoFetchEpochRef.current;
+    const candidates = targetScenes.filter((s) => {
+      if (s.imageDataUrl) return false;
+      const q = s.visualData.imageQuery?.trim();
+      if (!q || q.length < 2) return false;
+      if (s.visualData.backdropMode === 'photo_backdrop') return true;
+      return ['split_dossier', 'news_clipping', 'hook_title', 'highlighter_quote'].includes(s.visualType);
+    });
+    if (candidates.length === 0) {
+      if (!silentOnEmpty) {
+        setInspectorNotice({ kind: 'info', text: 'Every photo scene already has an image.' });
+      }
+      return;
+    }
+
+    setAutoPhotosBusy(true);
+    if (!silentOnEmpty) setInspectorNotice(null);
+
+    let added = 0;
+    let firstError = '';
+    const concurrency = 3;
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < candidates.length) {
+        if (photoFetchEpochRef.current !== epoch) return;
+        const sc = candidates[cursor++];
+        const query = sc.visualData.imageQuery || sc.chapterTitle;
+        if (!query || query.trim().length < 2) continue;
+        try {
+          const res = await fetch('/api/media/search-photo', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (photoFetchEpochRef.current !== epoch) return;
+          if (!res.ok) {
+            if (!firstError) firstError = data.error || `Photo search failed (${res.status}).`;
+            continue;
+          }
+          if (data.dataUrl) {
+            setProject((prev) => {
+              if (prev.id !== targetProjectId) return prev;
+              return {
+                ...prev,
+                scenes: prev.scenes.map((item) =>
+                  item.id === sc.id
+                    ? {
+                        ...item,
+                        imageDataUrl: data.dataUrl,
+                        imageCredit: data.credit || 'Photo: Wikipedia / Wikimedia',
+                        imageSourceUrl: typeof data.sourceUrl === 'string' ? data.sourceUrl : undefined,
+                      }
+                    : item
+                ),
+              };
+            });
+            saveSceneImage(
+              targetProjectId,
+              sc.id,
+              data.dataUrl,
+              data.credit || 'Photo: Wikipedia / Wikimedia',
+              typeof data.sourceUrl === 'string' ? data.sourceUrl : undefined
+            );
+            added += 1;
+          }
+        } catch (err) {
+          if (!firstError) firstError = err instanceof Error ? err.message : 'Network error.';
+        }
+      }
+    };
+
+    try {
+      await Promise.all(Array.from({ length: Math.min(concurrency, candidates.length) }, () => worker()));
+      if (photoFetchEpochRef.current !== epoch) return;
+      if (added > 0) {
+        setInspectorNotice({
+          kind: 'info',
+          text: `Attached real photos to ${added} of ${candidates.length} scenes automatically.`,
+        });
+      } else if (!silentOnEmpty) {
+        setInspectorNotice({
+          kind: 'error',
+          text: `Added 0 of ${candidates.length} photos.${firstError ? ` ${firstError}` : ''}`,
+        });
+      }
+    } finally {
+      if (photoFetchEpochRef.current === epoch) {
+        setAutoPhotosBusy(false);
+      }
+    }
+  };
+
   const handleProjectCreated = (newProject: StoryboardProject) => {
     setProject(newProject);
+    setDirectorUndoStack([]);
     setAudioAssets({});
     setAudioReloadTick((t) => t + 1);
     setSelectedSceneIndex(0);
     setActiveTab('studio');
+    setInspectorNotice({ kind: 'info', text: 'Fetching real portraits and editorial photos for your scenes...' });
+    void fetchPhotosForScenes(newProject.id, newProject.scenes, true);
   };
 
   const handleLoadSample = (kind: 'political' | 'study') => {
     const sample = kind === 'political' ? SAMPLE_POLITICAL_PROJECT : SAMPLE_STUDY_PROJECT;
-    setProject({ ...sample, createdAt: new Date().toISOString() });
+    const loadedProject = { ...sample, createdAt: new Date().toISOString() };
+    setProject(loadedProject);
+    setDirectorUndoStack([]);
     setAudioAssets({});
     setAudioReloadTick((t) => t + 1);
     setSelectedSceneIndex(0);
     setActiveTab('studio');
-  };
-
-  const handleUpdateScene = (sceneId: string, patch: Partial<StoryboardScene>) => {
-    setProject((prev) => ({
-      ...prev,
-      scenes: prev.scenes.map((sc) => (sc.id === sceneId ? { ...sc, ...patch } : sc)),
-    }));
+    if (kind === 'political') {
+      void fetchPhotosForScenes(loadedProject.id, loadedProject.scenes, true);
+    }
   };
 
   const handleAddBlankScene = () => {
@@ -303,7 +451,8 @@ export default function App() {
           ...prev,
           scenes: [...prev.scenes, ...data.scenes],
         }));
-        setInspectorNotice({ kind: 'info', text: `Added ${data.scenes.length} new chapters at the end.` });
+        setInspectorNotice({ kind: 'info', text: `Added ${data.scenes.length} new chapters & fetching photos...` });
+        void fetchPhotosForScenes(project.id, data.scenes as StoryboardScene[], true);
       } else {
         setInspectorNotice({ kind: 'error', text: 'AI returned no new chapters. Please try again.' });
       }
@@ -319,58 +468,7 @@ export default function App() {
   };
 
   const handleAutoFetchAllPhotos = async () => {
-    setAutoPhotosBusy(true);
-    setInspectorNotice(null);
-    try {
-      const targets = project.scenes.filter(
-        (s) =>
-          !s.imageDataUrl &&
-          (Boolean(s.visualData.imageQuery?.trim()) ||
-            !['bar_chart', 'timeline', 'comparison'].includes(s.visualType))
-      );
-      if (targets.length === 0) {
-        setInspectorNotice({ kind: 'info', text: 'Every photo scene already has an image.' });
-        return;
-      }
-      let added = 0;
-      let firstError = '';
-      for (const sc of targets) {
-        const query = sc.visualData.imageQuery || sc.chapterTitle;
-        if (!query || query.trim().length < 2) continue;
-        try {
-          const res = await fetch('/api/media/search-photo', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ query }),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) {
-            if (!firstError) firstError = data.error || `Photo search failed (${res.status}).`;
-            continue;
-          }
-          if (data.dataUrl) {
-            handleUpdateScene(sc.id, {
-              imageDataUrl: data.dataUrl,
-              imageCredit: data.credit || 'Photo: Wikipedia / Wikimedia',
-              imageSourceUrl: typeof data.sourceUrl === 'string' ? data.sourceUrl : undefined,
-            });
-            added += 1;
-          }
-        } catch (err) {
-          if (!firstError) firstError = err instanceof Error ? err.message : 'Network error.';
-        }
-      }
-      if (added === targets.length) {
-        setInspectorNotice({ kind: 'info', text: `Added photos to all ${added} scenes.` });
-      } else {
-        setInspectorNotice({
-          kind: added > 0 ? 'info' : 'error',
-          text: `Added ${added} of ${targets.length} photos.${firstError ? ` ${firstError}` : ''}`,
-        });
-      }
-    } finally {
-      setAutoPhotosBusy(false);
-    }
+    await fetchPhotosForScenes(project.id, project.scenes, false);
   };
 
   const generateTtsForScene = async (scene: StoryboardScene) => {
@@ -487,6 +585,207 @@ export default function App() {
         headline: hookText.length > 76 ? `${hookText.slice(0, 72)}...` : hookText,
       },
     });
+  };
+
+  const handleUndoDirectorEdit = () => {
+    setDirectorUndoStack((stack) => {
+      if (stack.length === 0) return stack;
+      const prevProject = stack[stack.length - 1];
+      setProject(prevProject);
+      setInspectorNotice({ kind: 'info', text: 'Last AI edit reverted cleanly.' });
+      return stack.slice(0, -1);
+    });
+  };
+
+  const handleRevoiceScenes = async (sceneIds: string[]) => {
+    const targets = project.scenes.filter((s) => sceneIds.includes(s.id));
+    if (targets.length === 0) return;
+    const isFreeUnlimited = selectedTtsVoice.endsWith('Neural');
+    for (let i = 0; i < targets.length; i++) {
+      await generateTtsForScene(targets[i]);
+      if (i < targets.length - 1) {
+        await new Promise((r) => setTimeout(r, isFreeUnlimited ? 120 : 1400));
+      }
+    }
+  };
+
+  const handleApplyDirectorResult = async (result: AiDirectorChatResponse) => {
+    const baseSnapshot = project;
+    const ops = Array.isArray(result.operations) ? result.operations : [];
+    const editedSceneIds: string[] = [];
+    const changedNarrationIds: string[] = [];
+    const mediaTasks: { sceneId: string; query: string; aiPrompt?: string }[] = [];
+    const mediaNotices: string[] = [];
+
+    let nextScenes = [...baseSnapshot.scenes];
+    let nextStyle = baseSnapshot.visualStyle;
+    let nextTheme = baseSnapshot.visualTheme;
+    let nextRatio = baseSnapshot.aspectRatio;
+    let focusIndex = selectedSceneIndex;
+
+    for (const op of ops) {
+      if (op.op === 'update_project_style') {
+        if (op.visualStyle) nextStyle = op.visualStyle;
+        if (op.visualTheme) nextTheme = op.visualTheme;
+        if (op.aspectRatio) nextRatio = op.aspectRatio;
+        continue;
+      }
+
+      if (op.op === 'delete_scene') {
+        if (nextScenes.length > 1 && typeof op.sceneIndex === 'number') {
+          const idx = Math.max(0, Math.min(nextScenes.length - 1, op.sceneIndex));
+          const removed = nextScenes[idx];
+          nextScenes.splice(idx, 1);
+          deleteSceneAudio(baseSnapshot.id, removed.id);
+          focusIndex = Math.max(0, Math.min(idx, nextScenes.length - 1));
+        }
+        continue;
+      }
+
+      if (op.op === 'add_scene' && op.normalizedScene) {
+        const insertAt = Math.max(
+          0,
+          Math.min(nextScenes.length, typeof op.sceneIndex === 'number' ? op.sceneIndex : focusIndex + 1)
+        );
+        const added = { ...op.normalizedScene };
+        nextScenes.splice(insertAt, 0, added);
+        editedSceneIds.push(added.id);
+        changedNarrationIds.push(added.id);
+        focusIndex = insertAt;
+        if (op.generateAiImagePrompt || op.fetchNewPhoto) {
+          mediaTasks.push({
+            sceneId: added.id,
+            query: added.visualData.imageQuery || added.chapterTitle,
+            aiPrompt: op.generateAiImagePrompt,
+          });
+        }
+        continue;
+      }
+
+      if (op.op === 'update_scene' && op.normalizedScene) {
+        const idx = Math.max(
+          0,
+          Math.min(nextScenes.length - 1, typeof op.sceneIndex === 'number' ? op.sceneIndex : focusIndex)
+        );
+        const prevScene = nextScenes[idx];
+        const merged: StoryboardScene = {
+          ...op.normalizedScene,
+          id: prevScene.id,
+          sceneNumber: idx + 1,
+          imageDataUrl: prevScene.imageDataUrl,
+          imageCredit: prevScene.imageCredit,
+          imageSourceUrl: prevScene.imageSourceUrl,
+        };
+        nextScenes[idx] = merged;
+        editedSceneIds.push(merged.id);
+        if (merged.narration.trim() !== prevScene.narration.trim() && audioAssets[merged.id]) {
+          changedNarrationIds.push(merged.id);
+        }
+        focusIndex = idx;
+
+        const queryChanged =
+          Boolean(merged.visualData.imageQuery?.trim()) &&
+          merged.visualData.imageQuery?.trim().toLowerCase() !==
+            prevScene.visualData.imageQuery?.trim().toLowerCase();
+
+        if (op.generateAiImagePrompt || op.fetchNewPhoto || (queryChanged && !merged.imageDataUrl)) {
+          mediaTasks.push({
+            sceneId: merged.id,
+            query: merged.visualData.imageQuery || merged.chapterTitle,
+            aiPrompt: op.generateAiImagePrompt,
+          });
+        }
+      }
+    }
+
+    nextScenes = nextScenes.map((sc, i) => ({ ...sc, sceneNumber: i + 1 }));
+
+    let nextResearchBrief = baseSnapshot.researchBrief;
+    if (Array.isArray(result.researchedSources) && result.researchedSources.length > 0) {
+      const existing = nextResearchBrief?.sources || [];
+      const seen = new Set(existing.map((s) => `${s.source}::${s.title}`.toLowerCase()));
+      const combined = [...existing];
+      for (const s of result.researchedSources) {
+        const k = `${s.source}::${s.title}`.toLowerCase();
+        if (!seen.has(k)) {
+          seen.add(k);
+          combined.push(s);
+        }
+      }
+      nextResearchBrief = {
+        query: nextResearchBrief?.query || baseSnapshot.topic,
+        researchedAt: new Date().toISOString(),
+        status: 'grounded',
+        sources: combined.slice(0, 12),
+      };
+    }
+
+    setDirectorUndoStack((stack) => [...stack.slice(-11), baseSnapshot]);
+    setProject({
+      ...baseSnapshot,
+      visualStyle: nextStyle,
+      visualTheme: nextTheme,
+      aspectRatio: nextRatio,
+      scenes: nextScenes,
+      researchBrief: nextResearchBrief,
+    });
+    setSelectedSceneIndex(Math.max(0, Math.min(nextScenes.length - 1, focusIndex)));
+
+    // Execute requested photo/AI media fetch cleanly
+    for (const task of mediaTasks.slice(0, 4)) {
+      try {
+        let dataUrl = '';
+        let credit = '';
+        let sourceUrl: string | undefined;
+
+        if (task.aiPrompt) {
+          const cfRes = await fetch('/api/media/generate-image', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ prompt: task.aiPrompt }),
+          });
+          if (cfRes.ok) {
+            const cfData = await cfRes.json();
+            dataUrl = cfData.dataUrl || '';
+            credit = cfData.credit || 'AI Illustration (Cloudflare AI)';
+          }
+        }
+
+        if (!dataUrl && task.query) {
+          const phRes = await fetch('/api/media/search-photo', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query: task.query }),
+          });
+          if (phRes.ok) {
+            const phData = await phRes.json();
+            dataUrl = phData.dataUrl || '';
+            credit = phData.credit || 'Photo: Wikipedia / Wikimedia';
+            sourceUrl = typeof phData.sourceUrl === 'string' ? phData.sourceUrl : undefined;
+          }
+        }
+
+        if (dataUrl) {
+          setProject((curr) => {
+            if (curr.id !== baseSnapshot.id) return curr;
+            return {
+              ...curr,
+              scenes: curr.scenes.map((sc) =>
+                sc.id === task.sceneId
+                  ? { ...sc, imageDataUrl: dataUrl, imageCredit: credit, imageSourceUrl: sourceUrl }
+                  : sc
+              ),
+            };
+          });
+          saveSceneImage(baseSnapshot.id, task.sceneId, dataUrl, credit, sourceUrl);
+          mediaNotices.push(`Attached photo: "${task.query.slice(0, 28)}"`);
+        }
+      } catch {
+        // non-fatal; user still keeps existing scene visuals
+      }
+    }
+
+    return { editedSceneIds, changedNarrationIds, mediaNotices };
   };
 
   const navItems: { id: StudioTab; label: string }[] = [
@@ -668,10 +967,18 @@ export default function App() {
                   onUpdateProjectStyle={(visualStyle: VisualStyle) =>
                     setProject((p) => ({ ...p, visualStyle }))
                   }
+                  onUpdateProjectTheme={(visualTheme: VisualThemePreset) =>
+                    setProject((p) => ({ ...p, visualTheme }))
+                  }
                   onUpdateAspectRatio={(aspectRatio: AspectRatio) =>
                     setProject((p) => ({ ...p, aspectRatio }))
                   }
                   onToggleSetting={(key) => setSettings((s) => ({ ...s, [key]: !s[key] }))}
+                  onApplyDirectorResult={handleApplyDirectorResult}
+                  onRevoiceScenes={handleRevoiceScenes}
+                  canUndoDirector={directorUndoStack.length > 0}
+                  undoDirectorCount={directorUndoStack.length}
+                  onUndoDirectorEdit={handleUndoDirectorEdit}
                 />
               </div>
             </div>
