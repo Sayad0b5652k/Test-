@@ -317,10 +317,16 @@ function drawStaggeredBullets(
       ctx.lineWidth = isFocused ? 1.8 : 1;
       drawRoundedRect(ctx, x, cardTop, maxWidth, blockH, 8);
       ctx.fill();
+      if (isDoc && isFocused) {
+        ctx.shadowColor = accentColor;
+        ctx.shadowBlur = 16;
+      }
       ctx.stroke();
+      ctx.shadowBlur = 0;
 
       if (isDoc) {
-        ctx.fillStyle = isFocused ? accentColor : 'rgba(245, 158, 11, 0.72)';
+        ctx.globalAlpha *= isFocused ? 1 : 0.8;
+        ctx.fillStyle = accentColor;
         drawRoundedRect(ctx, x + 10, cy - fontSize + 3, 22, 22, 5);
         ctx.fill();
         ctx.font = `700 12px "JetBrains Mono", monospace`;
@@ -352,6 +358,42 @@ function drawStaggeredBullets(
     cy += blockH + 10;
     ctx.restore();
   });
+}
+
+/** Documentary: every scene gets its own colour mood (accent, partner, glow rgb). */
+const DOC_PALETTES = [
+  { a: '#F59E0B', b: '#38BDF8', glow: '37, 70, 160' },
+  { a: '#38BDF8', b: '#FBBF24', glow: '14, 96, 150' },
+  { a: '#34D399', b: '#F472B6', glow: '10, 110, 82' },
+  { a: '#FB7185', b: '#FBBF24', glow: '150, 40, 60' },
+  { a: '#A78BFA', b: '#34D399', glow: '92, 50, 170' },
+];
+
+/** Deterministic floating dust/particles (no Math.random, so export frames match preview). */
+function drawDocParticles(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  progress: number,
+  sceneIndex: number,
+  color: string
+) {
+  const count = 26;
+  ctx.save();
+  ctx.fillStyle = color;
+  for (let i = 0; i < count; i++) {
+    const r1 = Math.abs(Math.sin((i + 1) * 12.9898 + sceneIndex * 78.233)) ;
+    const r2 = Math.abs(Math.sin((i + 1) * 4.1414 + sceneIndex * 11.17));
+    const r3 = Math.abs(Math.sin((i + 1) * 7.77 + sceneIndex * 3.3));
+    const speed = 0.12 + r3 * 0.22;
+    const x = r1 * width + Math.sin(progress * 6 + i) * 10;
+    const y = (((r2 - progress * speed) % 1) + 1) % 1 * height;
+    ctx.globalAlpha = 0.1 + r3 * 0.22;
+    ctx.beginPath();
+    ctx.arc(x, y, 1 + r3 * 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
 export function getCanvasDimensions(
@@ -402,8 +444,9 @@ export function renderSceneFrame(
   const gridColor = isDoc ? 'rgba(255, 255, 255, 0.04)' : 'rgba(24, 24, 27, 0.06)';
   const inkPrimary = isDoc ? '#F8FAFC' : '#18181B';
   const inkMuted = isDoc ? '#94A3B8' : '#52525B';
-  const accentColor = isDoc ? '#F59E0B' : '#1D4ED8';
-  const secondaryColor = isDoc ? '#38BDF8' : '#DC2626';
+  const docPal = DOC_PALETTES[sceneIndex % DOC_PALETTES.length];
+  const accentColor = isDoc ? docPal.a : '#1D4ED8';
+  const secondaryColor = isDoc ? docPal.b : '#DC2626';
   const cardBg = isDoc ? '#F9F7F2' : '#FFFFFF';
   const cardInk = '#18181B';
 
@@ -447,10 +490,11 @@ export function renderSceneFrame(
       height * 0.5,
       width * 0.8
     );
-    grad.addColorStop(0, 'rgba(30, 58, 138, 0.16)');
+    grad.addColorStop(0, `rgba(${docPal.glow}, 0.26)`);
     grad.addColorStop(1, 'rgba(0, 0, 0, 0.42)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
+    drawDocParticles(ctx, width, height, progress, sceneIndex, accentColor);
   } else {
     // Whiteboard 2.0 Notebook Paper Grid + Subtle Margin Rule
     ctx.fillStyle = gridColor;
@@ -534,8 +578,15 @@ export function renderSceneFrame(
     // Split newspaper clipping + right/bottom dossier points when bullets exist
     const cardW = isVertical ? contentWidth : hasBullets ? contentWidth * 0.54 : Math.min(920, contentWidth * 0.9);
     const cardX = isVertical ? padX : hasBullets ? padX : (width - cardW) / 2;
-    const cardH = isVertical ? (hasBullets ? stageHeight * 0.52 : stageHeight * 0.72) : stageHeight - 24;
-    const cardY = stageTop + 6;
+    const newsFont = isDoc ? (isVertical ? 34 : hasBullets ? 28 : 34) : isVertical ? 25 : hasBullets ? 24 : 29;
+    const newsLH = isDoc ? Math.round(newsFont * 1.38) : isVertical ? 34 : hasBullets ? 33 : 40;
+    ctx.font = `600 ${newsFont}px "Fraunces", Georgia, serif`;
+    const newsLines = wrapTextLines(ctx, `“${quote}”`, cardW - 56).slice(0, 5);
+    const newsImgH = attachedImg ? Math.min(isDoc ? 190 : 130, stageHeight * 0.26) : 0;
+    const newsNeeded = 96 + (attachedImg ? newsImgH + 34 - 20 : 0) + newsLines.length * newsLH + (attribution ? 62 : 36);
+    const newsMaxH = isVertical ? (hasBullets ? stageHeight * 0.52 : stageHeight * 0.72) : stageHeight - 24;
+    const cardH = isDoc ? Math.min(newsMaxH, Math.max(isVertical ? 300 : 260, newsNeeded)) : newsMaxH;
+    const cardY = isDoc && !isVertical ? stageTop + Math.max(6, (stageHeight - cardH) * 0.4) : stageTop + 6;
 
     ctx.save();
     ctx.globalAlpha = enter;
@@ -598,16 +649,15 @@ export function renderSceneFrame(
 
     let textStartY = cardY + 90;
     if (attachedImg) {
-      const imgH = Math.min(130, cardH * 0.34);
+      const imgH = isDoc ? newsImgH : Math.min(130, cardH * 0.34);
       drawCoverImage(ctx, attachedImg, cardX + 28, cardY + 68, cardW - 56, imgH, 6, progress);
       textStartY = cardY + 68 + imgH + 34;
     }
 
-    ctx.font = `600 ${isVertical ? 25 : hasBullets ? 24 : 29}px "Fraunces", Georgia, serif`;
-    const innerW = cardW - 56;
-    const lines = wrapTextLines(ctx, `“${quote}”`, innerW).slice(0, 5);
+    ctx.font = `600 ${newsFont}px "Fraunces", Georgia, serif`;
+    const lines = newsLines;
     const hlProgress = easeInOutQuad((progress - 0.18) / 0.42);
-    const lh = isVertical ? 34 : hasBullets ? 33 : 40;
+    const lh = newsLH;
 
     lines.forEach((line, idx) => {
       const ly = textStartY + idx * lh;
@@ -621,7 +671,7 @@ export function renderSceneFrame(
         const lineW = ctx.measureText(line).width;
         const sweepW = lineW * hlProgress;
         ctx.fillStyle = 'rgba(250, 204, 21, 0.56)';
-        ctx.fillRect(cardX + 26, ly - 23, sweepW + 6, 28);
+        ctx.fillRect(cardX + 26, ly - newsFont * 0.86, sweepW + 6, newsFont * 1.12);
         if (!isDoc && hlProgress > 0.05 && hlProgress < 0.95) {
           activePenTip = { x: cardX + 28 + sweepW, y: ly - 4 };
         }
@@ -640,12 +690,12 @@ export function renderSceneFrame(
     // Right / Bottom Locked Analytical Dossier Zone (Zero overlap!)
     if (hasBullets) {
       const bx = isVertical ? padX : cardX + cardW + 36;
-      const by = isVertical ? cardY + cardH + 32 : stageTop + 24;
+      const by = isVertical ? cardY + cardH + (isDoc ? 56 : 32) : cardY + 22;
       const bw = isVertical ? contentWidth : width - bx - padX;
 
       ctx.save();
       ctx.globalAlpha = easeOutCubic(progress / 0.2);
-      ctx.font = `700 ${isVertical ? 24 : 24}px "Fraunces", Georgia, serif`;
+      ctx.font = `700 ${isDoc && isVertical ? 30 : 24}px "Fraunces", Georgia, serif`;
       ctx.fillStyle = inkPrimary;
       ctx.fillText('Key Takeaways', bx, by);
       ctx.restore();
@@ -661,7 +711,7 @@ export function renderSceneFrame(
         isDoc,
         inkPrimary,
         accentColor,
-        isVertical ? 19 : 18,
+        isDoc ? (isVertical ? 24 : 21) : isVertical ? 19 : 18,
         rc,
         sceneSeed + 20
       );
@@ -797,10 +847,10 @@ export function renderSceneFrame(
     ctx.translate(0, slideY);
 
     if (statNumber) {
-      const badgeW = isVertical ? contentWidth : Math.min(340, contentWidth * 0.33);
-      const badgeH = isVertical ? 130 : 176;
+      const badgeW = isVertical ? contentWidth : Math.min(isDoc ? 380 : 340, contentWidth * (isDoc ? 0.36 : 0.33));
+      const badgeH = isVertical ? (isDoc ? 210 : 130) : isDoc ? 230 : 176;
       const bx = padX;
-      const by = stageTop + (isVertical ? 8 : stageHeight * 0.08);
+      const by = stageTop + (isVertical ? (isDoc ? 24 : 8) : stageHeight * (isDoc ? 0.1 : 0.08));
 
       ctx.save();
       ctx.translate(bx + badgeW / 2, by + badgeH / 2);
@@ -834,16 +884,29 @@ export function renderSceneFrame(
         ctx.stroke();
       }
 
-      ctx.font = `700 ${isVertical ? 52 : 60}px "Fraunces", Georgia, serif`;
+      const statFont = isDoc ? (isVertical ? 96 : 76) : isVertical ? 52 : 60;
+      ctx.font = `700 ${statFont}px "Fraunces", Georgia, serif`;
+      while (statFont > 30 && ctx.measureText(statNumber).width > badgeW - 56) {
+        const cur = parseInt(/(\d+)px/.exec(ctx.font)?.[1] || '0', 10);
+        if (cur <= 30) break;
+        ctx.font = `700 ${cur - 4}px "Fraunces", Georgia, serif`;
+      }
+      if (isDoc) {
+        ctx.save();
+        ctx.shadowColor = accentColor;
+        ctx.shadowBlur = 24;
+      }
       ctx.fillStyle = accentColor;
-      ctx.fillText(statNumber, bx + 28, by + (isVertical ? 70 : 88));
+      ctx.fillText(statNumber, bx + 28, by + (isVertical ? (isDoc ? 112 : 70) : isDoc ? 118 : 88));
+      if (isDoc) ctx.restore();
 
       if (statLabel) {
-        ctx.font = `500 ${isVertical ? 19 : 17}px "Plus Jakarta Sans", sans-serif`;
+        ctx.font = `500 ${isVertical ? (isDoc ? 24 : 19) : isDoc ? 20 : 17}px "Plus Jakarta Sans", sans-serif`;
         ctx.fillStyle = inkMuted;
         const lblLines = wrapTextLines(ctx, statLabel, badgeW - 54).slice(0, 2);
+        const lblY = by + (isVertical ? (isDoc ? 152 : 100) : isDoc ? 160 : 122);
         lblLines.forEach((line, idx) => {
-          ctx.fillText(line, bx + 28, by + (isVertical ? 100 : 122) + idx * 22);
+          ctx.fillText(line, bx + 28, lblY + idx * (isDoc ? 28 : 22));
         });
       }
       ctx.restore();
@@ -864,15 +927,17 @@ export function renderSceneFrame(
     const textMaxW = hasLeftCard && !isVertical ? width - textX - padX : contentWidth;
     const textStartY =
       statNumber && isVertical
-        ? stageTop + 178
+        ? stageTop + (isDoc ? 310 : 178)
         : verticalImgBottom > 0
           ? verticalImgBottom + 24
           : stageTop + (isVertical ? 32 : 44);
 
-    ctx.font = `700 ${isVertical ? 42 : 46}px "Fraunces", Georgia, serif`;
+    const hFont = isDoc ? (isVertical ? 58 : 52) : isVertical ? 42 : 46;
+    const hLH = isDoc ? (isVertical ? 70 : 64) : isVertical ? 52 : 56;
+    ctx.font = `700 ${hFont}px "Fraunces", Georgia, serif`;
     const hLines = wrapTextLines(ctx, headline, textMaxW).slice(0, 3);
     hLines.forEach((line, i) => {
-      const lineY = textStartY + i * (isVertical ? 52 : 56);
+      const lineY = textStartY + i * hLH;
       if (i === 0) {
         const uw = ctx.measureText(line).width * easeOutCubic((progress - 0.15) / 0.35);
         if (!isDoc && rc && uw > 6) {
@@ -895,7 +960,7 @@ export function renderSceneFrame(
       ctx.fillText(line, textX, lineY);
     });
 
-    let cursorAfterSub = textStartY + hLines.length * (isVertical ? 52 : 56) + 12;
+    let cursorAfterSub = textStartY + hLines.length * hLH + 12;
     if (subheadline && bullets.length === 0) {
       ctx.font = `400 ${isVertical ? 22 : 20}px "Plus Jakarta Sans", sans-serif`;
       ctx.fillStyle = inkMuted;
@@ -919,7 +984,7 @@ export function renderSceneFrame(
         isDoc,
         inkPrimary,
         accentColor,
-        isVertical ? 19 : 18,
+        isDoc ? (isVertical ? 24 : 21) : isVertical ? 19 : 18,
         rc,
         sceneSeed + 50
       );
@@ -1057,8 +1122,22 @@ export function renderSceneFrame(
     const titleExtraOffset = chartTitleLines.length > 1 ? 28 : 0;
     const chartTop = stageTop + 68 + titleExtraOffset;
     const chartH =
-      (isVertical && bullets.length > 0 ? stageHeight * 0.42 : stageHeight - 130) - titleExtraOffset;
+      (isVertical && bullets.length > 0 ? stageHeight * (isDoc ? 0.46 : 0.42) : stageHeight - 130) - titleExtraOffset;
     const chartW = hasSideNotes ? contentWidth * 0.56 : contentWidth;
+
+    if (isDoc) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+      ctx.lineWidth = 1;
+      for (let g = 1; g <= 3; g++) {
+        const gy = chartTop + chartH - ((chartH - 42) * g) / 3;
+        ctx.beginPath();
+        ctx.setLineDash([6, 8]);
+        ctx.moveTo(padX, gy);
+        ctx.lineTo(padX + chartW, gy);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
 
     if (!isDoc && rc) {
       rc.line(padX, chartTop + chartH, padX + chartW, chartTop + chartH, {
@@ -1077,7 +1156,7 @@ export function renderSceneFrame(
     }
 
     const gap = isVertical ? 18 : 28;
-    const barW = Math.min(110, (chartW - gap * (bars.length + 1)) / bars.length);
+    const barW = Math.min(isDoc ? 150 : 110, (chartW - gap * (bars.length + 1)) / bars.length);
     const totalBarsW = bars.length * barW + (bars.length - 1) * gap;
     const startX = padX + (chartW - totalBarsW) / 2;
 
@@ -1103,9 +1182,24 @@ export function renderSceneFrame(
           hachureGap: bar.highlight ? 6 : 8,
         });
       } else {
-        ctx.fillStyle = bar.highlight ? accentColor : isDoc ? '#334155' : '#CBD5E1';
+        if (isDoc && curH > 2) {
+          const bg2 = ctx.createLinearGradient(0, by, 0, by + curH);
+          if (bar.highlight) {
+            bg2.addColorStop(0, accentColor);
+            bg2.addColorStop(1, 'rgba(0,0,0,0.35)');
+            ctx.shadowColor = accentColor;
+            ctx.shadowBlur = 22;
+          } else {
+            bg2.addColorStop(0, '#64748B');
+            bg2.addColorStop(1, '#1E293B');
+          }
+          ctx.fillStyle = bg2;
+        } else {
+          ctx.fillStyle = bar.highlight ? accentColor : isDoc ? '#334155' : '#CBD5E1';
+        }
         drawRoundedRect(ctx, bx, by, barW, curH, 6);
         ctx.fill();
+        ctx.shadowBlur = 0;
 
         if (!isDoc) {
           ctx.strokeStyle = '#18181B';
@@ -1115,12 +1209,12 @@ export function renderSceneFrame(
       }
 
       const displayedNum = Math.round(val * stagger);
-      ctx.font = `700 ${isVertical ? 20 : 18}px "JetBrains Mono", monospace`;
+      ctx.font = `700 ${isDoc ? (isVertical ? 28 : 24) : isVertical ? 20 : 18}px "JetBrains Mono", monospace`;
       ctx.fillStyle = bar.highlight ? accentColor : inkPrimary;
       ctx.textAlign = 'center';
       ctx.fillText(`${displayedNum}${unit}`, bx + barW / 2, by - 10);
 
-      ctx.font = `600 ${isVertical ? 14 : 14}px "Plus Jakarta Sans", sans-serif`;
+      ctx.font = `600 ${isDoc ? 17 : 14}px "Plus Jakarta Sans", sans-serif`;
       ctx.fillStyle = inkMuted;
       const lblLines = wrapTextLines(ctx, bar.label, Math.max(barW + 12, 86)).slice(0, 2);
       lblLines.forEach((lblLine, lIdx) => {
@@ -1136,7 +1230,7 @@ export function renderSceneFrame(
 
     if (bullets.length > 0) {
       const bx = isVertical ? padX : padX + chartW + 38;
-      const by = isVertical ? chartTop + chartH + 66 : chartTop + 20;
+      const by = isVertical ? chartTop + chartH + (isDoc ? 92 : 66) : chartTop + 20;
       const bw = isVertical ? contentWidth : width - bx - padX;
       drawStaggeredBullets(
         ctx,
@@ -1149,7 +1243,7 @@ export function renderSceneFrame(
         isDoc,
         inkPrimary,
         accentColor,
-        isVertical ? 18 : 18,
+        isDoc ? (isVertical ? 23 : 20) : 18,
         rc,
         sceneSeed + 95
       );
@@ -1226,14 +1320,14 @@ export function renderSceneFrame(
           ctx.fill();
         }
 
-        ctx.font = `700 20px "JetBrains Mono", monospace`;
+        ctx.font = `700 ${isDoc ? 32 : 20}px "JetBrains Mono", monospace`;
         ctx.fillStyle = accentColor;
-        ctx.fillText(ev.year, spineX + 26, ny - 4);
+        ctx.fillText(ev.year, spineX + 28, ny - 4);
 
-        ctx.font = `500 20px "Plus Jakarta Sans", sans-serif`;
+        ctx.font = `500 ${isDoc ? 25 : 20}px "Plus Jakarta Sans", sans-serif`;
         ctx.fillStyle = inkPrimary;
         const lines = wrapTextLines(ctx, ev.label, contentWidth - 106).slice(0, 2);
-        lines.forEach((l, li) => ctx.fillText(l, spineX + 26, ny + 24 + li * 26));
+        lines.forEach((l, li) => ctx.fillText(l, spineX + 28, ny + (isDoc ? 32 : 24) + li * (isDoc ? 32 : 26)));
         ctx.restore();
       });
     } else {
@@ -1291,21 +1385,41 @@ export function renderSceneFrame(
           ctx.strokeStyle = accentColor;
           ctx.lineWidth = 4;
           ctx.beginPath();
-          ctx.arc(nx, lineY, 11, 0, Math.PI * 2);
+          if (isDoc) {
+            ctx.shadowColor = accentColor;
+            ctx.shadowBlur = 18;
+          }
+          ctx.arc(nx, lineY, isDoc ? 14 : 11, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
+          ctx.shadowBlur = 0;
         }
 
-        ctx.font = `700 20px "JetBrains Mono", monospace`;
+        const yrF = isDoc ? 30 : 20;
+        const lbF = isDoc ? 20 : 16;
+        const lbLH = isDoc ? 26 : 21;
+        if (isDoc) {
+          ctx.strokeStyle = accentColor;
+          ctx.globalAlpha = nodeAlpha * 0.5;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(nx, lineY + (above ? -14 : 14));
+          ctx.lineTo(nx, lineY + (above ? -34 : 34));
+          ctx.stroke();
+          ctx.globalAlpha = nodeAlpha;
+        }
+        ctx.font = `700 ${yrF}px "JetBrains Mono", monospace`;
         ctx.fillStyle = accentColor;
         ctx.textAlign = 'center';
-        ctx.fillText(ev.year, nx, above ? lineY - 26 : lineY + 38);
+        ctx.fillText(ev.year, nx, above ? lineY - (isDoc ? 44 : 26) : lineY + (isDoc ? 62 : 38));
 
-        ctx.font = `500 16px "Plus Jakarta Sans", sans-serif`;
+        ctx.font = `500 ${lbF}px "Plus Jakarta Sans", sans-serif`;
         ctx.fillStyle = inkPrimary;
-        const lines = wrapTextLines(ctx, ev.label, 190).slice(0, 3);
+        const lines = wrapTextLines(ctx, ev.label, isDoc ? 210 : 190).slice(0, 3);
         lines.forEach((l, li) => {
-          const ly = above ? lineY - 54 - (lines.length - 1 - li) * 21 : lineY + 64 + li * 21;
+          const ly = above
+            ? lineY - (isDoc ? 78 : 54) - (lines.length - 1 - li) * lbLH
+            : lineY + (isDoc ? 98 : 64) + li * lbLH;
           ctx.fillText(l, nx, ly);
         });
         ctx.textAlign = 'left';
@@ -1324,7 +1438,22 @@ export function renderSceneFrame(
 
     const colGap = 24;
     const colW = isVertical ? contentWidth : (contentWidth - colGap) / 2;
-    const colH = isVertical ? (stageHeight - 40) / 2 : stageHeight - 28;
+    const ptFont = isDoc ? (isVertical ? 26 : 23) : isVertical ? 19 : 18;
+    const ptLH = isDoc ? ptFont + 8 : isVertical ? 25 : 24;
+    const measureCol = (pts: string[]) => {
+      ctx.font = `600 ${ptFont}px "Plus Jakarta Sans", sans-serif`;
+      return (
+        92 +
+        pts.reduce((h, pt) => h + Math.min(2, wrapTextLines(ctx, pt, colW - 68).length) * ptLH + 14, 0) +
+        26
+      );
+    };
+    const maxColH = isVertical ? (stageHeight - 40) / 2 : stageHeight - 28;
+    const colH = isDoc
+      ? Math.min(maxColH, Math.max(isVertical ? 240 : 280, measureCol(leftPts), measureCol(rightPts)))
+      : maxColH;
+    const blockH = isVertical ? colH * 2 + 26 : colH;
+    const colTop = isDoc ? stageTop + Math.max(8, (stageHeight - blockH) * 0.42) : stageTop + 8;
 
     const drawColumn = (
       x: number,
@@ -1369,7 +1498,7 @@ export function renderSceneFrame(
         ctx.fillRect(x, y, w, 4);
       }
 
-      ctx.font = `700 ${isVertical ? 23 : 22}px "Fraunces", Georgia, serif`;
+      ctx.font = `700 ${isDoc ? (isVertical ? 30 : 28) : isVertical ? 23 : 22}px "Fraunces", Georgia, serif`;
       ctx.fillStyle = accent;
       let colHeader = title;
       const maxHeaderW = w - 48;
@@ -1379,33 +1508,61 @@ export function renderSceneFrame(
         }
         colHeader = `${colHeader.trimEnd()}…`;
       }
-      ctx.fillText(colHeader, x + 24, y + 42);
+      ctx.fillText(colHeader, x + 24, y + (isDoc ? 52 : 42));
 
-      let cursorY = y + 80;
+      let cursorY = y + (isDoc ? 100 : 80);
       points.forEach((pt, pIdx) => {
         const ptAlpha = easeOutCubic((progress - 0.08 - pIdx * 0.11) / 0.16);
         ctx.save();
         ctx.globalAlpha = alpha * ptAlpha;
         ctx.fillStyle = accent;
-        ctx.font = `600 ${isVertical ? 19 : 18}px "Plus Jakarta Sans", sans-serif`;
+        ctx.font = `600 ${ptFont}px "Plus Jakarta Sans", sans-serif`;
         ctx.fillText('•', x + 24, cursorY);
         ctx.fillStyle = inkPrimary;
         const lines = wrapTextLines(ctx, pt, w - 68).slice(0, 2);
         lines.forEach((l) => {
           ctx.fillText(l, x + 44, cursorY);
-          cursorY += isVertical ? 25 : 24;
+          cursorY += ptLH;
         });
-        cursorY += 12;
+        cursorY += 14;
         ctx.restore();
       });
       ctx.restore();
     };
 
-    drawColumn(padX, stageTop + 8, colW, colH, leftTitle, leftPts, secondaryColor, leftEnter, sceneSeed + 130);
+    drawColumn(padX, colTop, colW, colH, leftTitle, leftPts, secondaryColor, leftEnter, sceneSeed + 130);
     if (isVertical) {
-      drawColumn(padX, stageTop + colH + 26, colW, colH, rightTitle, rightPts, accentColor, rightEnter, sceneSeed + 140);
+      drawColumn(padX, colTop + colH + 26, colW, colH, rightTitle, rightPts, accentColor, rightEnter, sceneSeed + 140);
     } else {
-      drawColumn(padX + colW + colGap, stageTop + 8, colW, colH, rightTitle, rightPts, accentColor, rightEnter, sceneSeed + 140);
+      drawColumn(padX + colW + colGap, colTop, colW, colH, rightTitle, rightPts, accentColor, rightEnter, sceneSeed + 140);
+    }
+
+    if (isDoc) {
+      // "VS" badge where the two cards meet
+      const vsX = isVertical ? width / 2 : padX + colW + colGap / 2;
+      const vsY = isVertical ? colTop + colH + 13 : colTop + colH / 2;
+      const vsPop = easeOutBack((progress - 0.2) / 0.2);
+      if (vsPop > 0.01) {
+        ctx.save();
+        ctx.translate(vsX, vsY);
+        ctx.scale(vsPop, vsPop);
+        ctx.shadowColor = accentColor;
+        ctx.shadowBlur = 20;
+        ctx.fillStyle = '#13161C';
+        ctx.strokeStyle = accentColor;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, 30, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+        ctx.font = `800 22px "JetBrains Mono", monospace`;
+        ctx.fillStyle = accentColor;
+        ctx.textAlign = 'center';
+        ctx.fillText('VS', 0, 8);
+        ctx.textAlign = 'left';
+        ctx.restore();
+      }
     }
   } else {
     // vector_sketch — true stroke-by-stroke vector animation + pen tracking + multi-beat bullets
