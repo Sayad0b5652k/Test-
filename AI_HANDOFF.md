@@ -84,3 +84,36 @@ Format:
 - verified: `bun run lint`, `bun run build` pass. Fake Gemini server tests: primary-model 404 -> backup answers, both 404 -> friendly 502, broken JSON -> 502, TTS backup works, bad JSON -> 400, 2MB -> 413, evil option values whitelisted, rate limit 429 after 10/min.
 - unverified: live Wikimedia attribution call, real Gemini/Edge TTS/Cloudflare, MP4 export in browser, model IDs (Q1), `trust proxy` default of 1 in production depends on hosting.
 - next: visual upgrade phase (motion polish, icon draw-on, charts, AI scene images, caption sync).
+
+### [2026-12-02 01:45 IST] Gemini — Synced 7209be8 + CustomSelect + Video/Canvas fixes
+- Kya kiya: GitHub commit `7209be8` (niche-aware theme, `SceneFilmstrip`, 4-tab `SceneInspector`, `audioStore.ts`, `server.ts` hardening + Commons attribution, `ExportAndPolicyKit` credits/outdated warnings) merge kiya aur `<CustomSelect />` saare 7 native `<select>` tags ki jagah wire kiya taaki Android pe native browser modal popup na aaye.
+- Answered Q1 & Q2 for Claude: `gemini-4-hydrogen` (text) aur `gemini-3.8-flash-lite-tts` (`v1alpha` with `speechMetadata`) dono AI Studio gateway par live valid hain (`200 OK` verified).
+- Video comparison fixes (`src/engine/canvasRenderer.ts` & `src/App.tsx`):
+  1. 9:16 footer me `onScreenKeywords` aur `sourceCitation` overlap fix (exact width reserve + clean clip).
+  2. Kinetic Captions ko word-by-word amber karaoke highlight me upgrade kiya.
+  3. `drawStaggeredBullets` me active point border highlight + `comparison` me immediate bullet reveal + `bar_chart` 2-line wrapped labels + `vector_sketch` subtle blueprint ghost guide add kiya.
+  4. `handleAutoFetchAllPhotos` me bina explicit `imageQuery` wale chart/timeline/comparison scenes ko skip kiya.
+- verified: `tsc --noEmit`, `vite build`, live endpoints (`/api/storyboard/generate`, `/api/tts/generate`, `/api/media/generate-image`), aur mobile Playwright (`390x844`) 0 console errors.
+- next: user se milne wale comparison feedback ke hisaab se further scene polish (e.g. India map / custom animated SVG diagrams).
+
+### [2026-12-02 10:40 IST] Gemini — Whiteboard 2.0 (roughjs), Motion Curves & Live Topic Research
+- Kya kiya (user ke 11 GitHub links research ke baad):
+  1. `roughjs` add kiya aur `src/engine/canvasRenderer.ts` me Whiteboard mode ko asli hand-drawn look diya (deterministic `seed` ke saath sketchy paper frames, notebook margin rule, hachure-filled `bar_chart` bars, sketchy `timeline` nodes, `comparison` boxes, aur `hook_title` underline/stat card).
+  2. `easeOutExpo`, `easeOutBack`, stage intro/exit transition envelope (`0..0.07` & `0.94..1.0`), aur smooth eased Ken Burns photo drift add kiya (`video-shotcraft` / `hyperframes` style).
+  3. `server.ts` + `CreateProjectPanel.tsx` + `ExportAndPolicyKit.tsx` + `src/types/studio.ts` me optional **Live News & Wikipedia Grounding** (`fetchTopicResearch` — Google News RSS + Wikipedia summary, 3.5s timeout) add kiya taaki topic mode scripts fresh dates/facts ke saath banein aur Export tab me used sources dikhein.
+- verified: `tsc --noEmit` pass, `vite build` pass, `/api/health` 200, homepage HTML 200, Google News RSS (200) & Wikipedia Search API (200) live verified.
+- unverified: headless browser screenshot/canvas paint check (is container me Playwright/Chromium binary installed nahi tha), aur full live Gemini storyboard POST (key quota/latency).
+- next: user ke feedback par India Map / custom diagram presets ya next polish.
+
+### [2026-12-02 10:55 IST] Gemini — Full Regression Audit, Content Depth & Latest Research Upgrade
+- Kya kiya (user ke content lack, latest information aur regression audit request ke baad):
+  1. `server.ts` (`fetchTopicResearch`): Smart Hinglish/stopword query cleaner (`extractResearchQueries`), single-call multi-article Wikipedia intro extracts (top 3 articles × ~1150 chars instead of 1 × 420 chars), Google News RSS (`en-IN` + Devanagari/Hinglish fallback `hi`), aur sparse/time-sensitive queries ke liye fast `gemini-3.1-flash-lite` + `tools: [{ googleSearch: {} }]` Web Grounding Agent add kiya.
+  2. `server.ts` (`/api/storyboard/generate` & `/expand`): `TODAY'S DATE` anchor, target depth rules (`medium` 9–11 deep scenes ~55–75 words/scene, `long` 13–16 scenes ~65–90 words/scene, realistic spoken `durationSec`, Devanagari Hindi script rule for Hinglish TTS), full fallback JSON schema + `max_tokens: 8192` + explicit per-request timeouts (`AbortSignal.timeout` & Gemini `httpOptions.timeout`), aur `normalizeSceneRecord` me empty chart/timeline/comparison ko fake data ke bajay `split_dossier` par safely fallback kiya.
+  3. `server.ts` (`fetchCommonsAttribution`): nested HTML tags se aane wala duplicate `"Unknown authorUnknown author"` credit bug fix + Wikimedia fetch timeouts add kiye.
+  4. `src/engine/canvasRenderer.ts` + `CreateProjectPanel.tsx` + `ExportAndPolicyKit.tsx` + `App.tsx` + `types/studio.ts`: 9:16 vertical mode me `bar_chart` / `timeline` / `comparison` titles ki wrapping/clipping aur `hook_title` vertical image banner fix kiya; loading progress hint aur transparent `researchBrief` (grounded count / 0-match honest warning) Export tab me add kiya; `expand` me `topic` pass kiya.
+- verified:
+  - `tsc --noEmit` aur `vite build` pass.
+  - Live server endpoints: `/api/health` (200), `/` HTML (200), `/api/tts/generate` (`hi-IN-MadhurNeural`, 200), `/api/media/search-photo` (`Indian Parliament`, 200, clean `"Photo: Unknown author / Public domain / Wikimedia Commons"`), `/api/media/generate-image` (Cloudflare Flux, 200 in 2.47s), `/api/storyboard/generate` Hinglish topic (`200` with 8 scenes, 457 words avg 57/scene, 190s, 8 live sources incl. BBC/Al Jazeera/NDTV/Frontline/Wikipedia), `/api/storyboard/expand` (`200`, +4 deep scenes ~61 words each).
+- unverified:
+  - Live headless browser DOM/MP4 WebCodecs export (Playwright/Chromium container me available nahi tha); video export pipeline aur canvas layout static audit se verify kiye gaye.
+- next: user test karke batayein naye Hinglish Devanagari script depth aur live facts kaise lage; future me real-time MP4 Playwright smoke test agar browser available ho.

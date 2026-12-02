@@ -129,6 +129,12 @@ export interface StoryboardProject {
   thumbnail: ThumbnailBlueprint;
   policyGuide: PolicyComplianceGuide;
   scenes: StoryboardScene[];
+  researchBrief?: {
+    query: string;
+    researchedAt?: string;
+    status?: 'grounded' | 'no_hits';
+    sources: { title: string; source: string }[];
+  };
   createdAt: string;
 }
 

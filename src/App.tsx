@@ -289,6 +289,7 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: project.title,
+          topic: project.topic,
           existingChapters: project.scenes.map((s) => s.chapterTitle),
           visualStyle: project.visualStyle,
           language: project.language,
@@ -321,9 +322,14 @@ export default function App() {
     setAutoPhotosBusy(true);
     setInspectorNotice(null);
     try {
-      const targets = project.scenes.filter((s) => !s.imageDataUrl);
+      const targets = project.scenes.filter(
+        (s) =>
+          !s.imageDataUrl &&
+          (Boolean(s.visualData.imageQuery?.trim()) ||
+            !['bar_chart', 'timeline', 'comparison'].includes(s.visualType))
+      );
       if (targets.length === 0) {
-        setInspectorNotice({ kind: 'info', text: 'Every scene already has a photo.' });
+        setInspectorNotice({ kind: 'info', text: 'Every photo scene already has an image.' });
         return;
       }
       let added = 0;

@@ -1,3 +1,5 @@
+import rough from 'roughjs';
+import type { RoughCanvas } from 'roughjs/bin/canvas';
 import {
   AspectRatio,
   StoryboardScene,
@@ -60,6 +62,17 @@ export async function preloadSceneImages(scenes: StoryboardScene[]): Promise<voi
   );
 }
 
+const roughCanvasCache = new WeakMap<HTMLCanvasElement, RoughCanvas>();
+
+function getRoughCanvas(ctx: CanvasRenderingContext2D): RoughCanvas {
+  let rc = roughCanvasCache.get(ctx.canvas);
+  if (!rc) {
+    rc = rough.canvas(ctx.canvas);
+    roughCanvasCache.set(ctx.canvas, rc);
+  }
+  return rc;
+}
+
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
 }
@@ -67,6 +80,17 @@ function clamp01(v: number): number {
 function easeOutCubic(t: number): number {
   const x = clamp01(t);
   return 1 - Math.pow(1 - x, 3);
+}
+
+function easeOutExpo(t: number): number {
+  const x = clamp01(t);
+  return x === 1 ? 1 : 1 - Math.pow(2, -10 * x);
+}
+
+function easeOutBack(t: number, overshoot = 1.35): number {
+  const x = clamp01(t);
+  const c3 = overshoot + 1;
+  return 1 + c3 * Math.pow(x - 1, 3) + overshoot * Math.pow(x - 1, 2);
 }
 
 function easeInOutQuad(t: number): number {
@@ -144,10 +168,11 @@ function drawCoverImage(
     drawW = w;
     drawH = w / imgRatio;
   }
-  const zoom = 1 + zoomProgress * 0.06;
+  const zoom = 1 + easeInOutQuad(zoomProgress) * 0.08;
   drawW *= zoom;
   drawH *= zoom;
-  const dx = x + (w - drawW) / 2;
+  const panShift = (easeInOutQuad(zoomProgress) - 0.5) * Math.min(18, w * 0.03);
+  const dx = x + (w - drawW) / 2 + panShift;
   const dy = y + (h - drawH) / 2;
 
   ctx.drawImage(img, dx, dy, drawW, drawH);
@@ -218,55 +243,113 @@ function drawStaggeredBullets(
   isDoc: boolean,
   inkPrimary: string,
   accentColor: string,
-  fontSize = 18
+  fontSize = 18,
+  rc?: RoughCanvas,
+  seedBase = 100
 ) {
   const items = bullets.filter(Boolean).slice(0, 4);
   if (items.length === 0) return;
 
+  const activeStep = Math.min(
+    items.length - 1,
+    Math.floor(clamp01((progress - 0.08) / 0.76) * items.length)
+  );
+
   let cy = startY;
   items.forEach((pt, idx) => {
-    if (cy > maxBottomY - 22) return;
-    const appearStart = 0.14 + idx * 0.17;
-    const alpha = easeOutCubic((progress - appearStart) / 0.16);
+    if (cy > maxBottomY - 26) return;
+    const appearStart = 0.07 + idx * 0.15;
+    const alpha = easeOutCubic((progress - appearStart) / 0.15);
     if (alpha <= 0.02) return;
 
-    const slideX = (1 - alpha) * 14;
+    ctx.font = `500 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+    const lines = wrapTextLines(ctx, pt, maxWidth - 54).slice(0, 2);
+    const lineH = fontSize + 6;
+    const blockH = lines.length * lineH + 14;
+    if (cy - fontSize + blockH > maxBottomY + 8) return;
+
+    const isFocused = idx === activeStep && progress > 0.08;
+    const slideX = (1 - easeOutExpo((progress - appearStart) / 0.18)) * 16;
     ctx.save();
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = alpha * (isFocused ? 1 : 0.88);
     ctx.translate(slideX, 0);
 
-    // Numbered / bullet marker
-    if (isDoc) {
-      ctx.fillStyle = accentColor;
-      drawRoundedRect(ctx, x, cy - fontSize + 3, 22, 22, 4);
-      ctx.fill();
-      ctx.font = `700 12px "JetBrains Mono", monospace`;
-      ctx.fillStyle = '#13161C';
-      ctx.textAlign = 'center';
-      ctx.fillText(String(idx + 1), x + 11, cy - 1);
-      ctx.textAlign = 'left';
+    const cardTop = cy - fontSize - 5;
+    if (!isDoc && rc) {
+      rc.rectangle(x, cardTop, maxWidth, blockH, {
+        seed: seedBase + idx * 17,
+        roughness: isFocused ? 1.15 : 0.85,
+        bowing: 1.0,
+        stroke: isFocused ? accentColor : 'rgba(24, 24, 27, 0.28)',
+        strokeWidth: isFocused ? 1.8 : 1.0,
+        fill: isFocused ? 'rgba(29, 78, 216, 0.06)' : 'rgba(255, 255, 255, 0.85)',
+        fillStyle: isFocused ? 'hachure' : 'solid',
+        hachureGap: 10,
+        hachureAngle: -42,
+      });
+      rc.circle(x + 20, cy - 6, 14, {
+        seed: seedBase + idx * 17 + 5,
+        roughness: 1.1,
+        stroke: accentColor,
+        strokeWidth: 1.8,
+        fill: isFocused ? accentColor : 'transparent',
+        fillStyle: 'solid',
+      });
+      if (!isFocused) {
+        ctx.fillStyle = accentColor;
+        ctx.beginPath();
+        ctx.arc(x + 20, cy - 6, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
     } else {
-      ctx.strokeStyle = accentColor;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(x + 9, cy - 6, 7, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillStyle = accentColor;
-      ctx.beginPath();
-      ctx.arc(x + 9, cy - 6, 3, 0, Math.PI * 2);
+      ctx.fillStyle = isDoc
+        ? isFocused
+          ? 'rgba(255, 255, 255, 0.06)'
+          : 'rgba(255, 255, 255, 0.025)'
+        : isFocused
+          ? 'rgba(29, 78, 216, 0.05)'
+          : 'rgba(24, 24, 27, 0.025)';
+      ctx.strokeStyle = isFocused
+        ? accentColor
+        : isDoc
+          ? 'rgba(255, 255, 255, 0.09)'
+          : 'rgba(24, 24, 27, 0.1)';
+      ctx.lineWidth = isFocused ? 1.8 : 1;
+      drawRoundedRect(ctx, x, cardTop, maxWidth, blockH, 8);
       ctx.fill();
+      ctx.stroke();
+
+      if (isDoc) {
+        ctx.fillStyle = isFocused ? accentColor : 'rgba(245, 158, 11, 0.72)';
+        drawRoundedRect(ctx, x + 10, cy - fontSize + 3, 22, 22, 5);
+        ctx.fill();
+        ctx.font = `700 12px "JetBrains Mono", monospace`;
+        ctx.fillStyle = '#13161C';
+        ctx.textAlign = 'center';
+        ctx.fillText(String(idx + 1), x + 21, cy - 1);
+        ctx.textAlign = 'left';
+      } else {
+        ctx.strokeStyle = accentColor;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(x + 20, cy - 6, 7, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = accentColor;
+        ctx.beginPath();
+        ctx.arc(x + 20, cy - 6, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
-    ctx.font = `500 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+    ctx.font = `${isFocused ? 600 : 500} ${fontSize}px "Plus Jakarta Sans", sans-serif`;
     ctx.fillStyle = inkPrimary;
-    const lines = wrapTextLines(ctx, pt, maxWidth - 34).slice(0, 2);
     lines.forEach((line, li) => {
-      if (cy + li * (fontSize + 6) <= maxBottomY) {
-        ctx.fillText(line, x + 32, cy + li * (fontSize + 6));
+      if (cy + li * lineH <= maxBottomY) {
+        ctx.fillText(line, x + 42, cy + li * lineH);
       }
     });
 
-    cy += lines.length * (fontSize + 6) + 14;
+    cy += blockH + 10;
     ctx.restore();
   });
 }
@@ -369,12 +452,19 @@ export function renderSceneFrame(
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
   } else {
+    // Whiteboard 2.0 Notebook Paper Grid + Subtle Margin Rule
     ctx.fillStyle = gridColor;
     for (let x = 24; x < width; x += 34) {
       for (let y = 24; y < height; y += 34) {
         ctx.fillRect(x, y, 2, 2);
       }
     }
+    ctx.strokeStyle = 'rgba(220, 38, 38, 0.14)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(isVertical ? 24 : 42, 0);
+    ctx.lineTo(isVertical ? 24 : 42, height);
+    ctx.stroke();
   }
   ctx.restore();
 
@@ -412,6 +502,16 @@ export function renderSceneFrame(
   const stageBottom = height - captionReservedBottom - 40;
   const stageHeight = Math.max(240, stageBottom - stageTop);
 
+  const rc = !isDoc ? getRoughCanvas(ctx) : undefined;
+  const sceneSeed = 1000 + sceneIndex * 97;
+
+  // Shotcraft/Hyperframes deterministic stage enter & exit envelope
+  const stageEnterT = easeOutExpo(progress / 0.07);
+  const stageExitT = progress > 0.94 ? 1 - easeInOutQuad((progress - 0.94) / 0.06) * 0.22 : 1;
+  ctx.save();
+  ctx.globalAlpha = Math.max(0.15, stageEnterT * stageExitT);
+  ctx.translate(0, (1 - stageEnterT) * 14);
+
   let activePenTip: { x: number; y: number } | null = null;
   const drawPhase = clamp01((progress - 0.08) / 0.62);
 
@@ -443,28 +543,58 @@ export function renderSceneFrame(
     ctx.rotate(isDoc ? -0.012 * enter : 0);
     ctx.translate(-(cardX + cardW / 2), -(cardY + cardH / 2));
 
-    ctx.fillStyle = 'rgba(0,0,0,0.22)';
-    drawRoundedRect(ctx, cardX + 6, cardY + 10, cardW, cardH, 8);
-    ctx.fill();
+    if (!isDoc && rc) {
+      rc.rectangle(cardX, cardY, cardW, cardH, {
+        seed: sceneSeed + 1,
+        roughness: 1.2,
+        bowing: 1.1,
+        stroke: '#18181B',
+        strokeWidth: 2,
+        fill: cardBg,
+        fillStyle: 'solid',
+      });
+      rc.line(cardX + 28, cardY + 25, cardX + cardW - 28, cardY + 25, {
+        seed: sceneSeed + 2,
+        roughness: 0.9,
+        stroke: '#1E3A8A',
+        strokeWidth: 2,
+      });
+      ctx.font = `700 12px "JetBrains Mono", monospace`;
+      ctx.fillStyle = '#57534E';
+      ctx.fillText(pubName.slice(0, 38), cardX + 28, cardY + 44);
+      ctx.textAlign = 'right';
+      ctx.fillText(pubDate.slice(0, 20), cardX + cardW - 28, cardY + 44);
+      ctx.textAlign = 'left';
+      rc.line(cardX + 28, cardY + 54, cardX + cardW - 28, cardY + 54, {
+        seed: sceneSeed + 3,
+        roughness: 0.8,
+        stroke: '#A1A1AA',
+        strokeWidth: 1,
+      });
+    } else {
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      drawRoundedRect(ctx, cardX + 6, cardY + 10, cardW, cardH, 8);
+      ctx.fill();
 
-    ctx.fillStyle = cardBg;
-    ctx.strokeStyle = isDoc ? 'rgba(0,0,0,0.1)' : '#18181B';
-    ctx.lineWidth = isDoc ? 1.5 : 2;
-    drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 8);
-    ctx.fill();
-    ctx.stroke();
+      ctx.fillStyle = cardBg;
+      ctx.strokeStyle = isDoc ? 'rgba(0,0,0,0.1)' : '#18181B';
+      ctx.lineWidth = isDoc ? 1.5 : 2;
+      drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 8);
+      ctx.fill();
+      ctx.stroke();
 
-    // Masthead inside clipping
-    ctx.fillStyle = isDoc ? '#18181B' : '#1E3A8A';
-    ctx.fillRect(cardX + 28, cardY + 24, cardW - 56, 2);
-    ctx.font = `700 12px "JetBrains Mono", monospace`;
-    ctx.fillStyle = '#57534E';
-    ctx.fillText(pubName.slice(0, 38), cardX + 28, cardY + 44);
-    ctx.textAlign = 'right';
-    ctx.fillText(pubDate.slice(0, 20), cardX + cardW - 28, cardY + 44);
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#D6D3D1';
-    ctx.fillRect(cardX + 28, cardY + 54, cardW - 56, 1);
+      // Masthead inside clipping
+      ctx.fillStyle = isDoc ? '#18181B' : '#1E3A8A';
+      ctx.fillRect(cardX + 28, cardY + 24, cardW - 56, 2);
+      ctx.font = `700 12px "JetBrains Mono", monospace`;
+      ctx.fillStyle = '#57534E';
+      ctx.fillText(pubName.slice(0, 38), cardX + 28, cardY + 44);
+      ctx.textAlign = 'right';
+      ctx.fillText(pubDate.slice(0, 20), cardX + cardW - 28, cardY + 44);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#D6D3D1';
+      ctx.fillRect(cardX + 28, cardY + 54, cardW - 56, 1);
+    }
 
     let textStartY = cardY + 90;
     if (attachedImg) {
@@ -531,7 +661,9 @@ export function renderSceneFrame(
         isDoc,
         inkPrimary,
         accentColor,
-        isVertical ? 19 : 18
+        isVertical ? 19 : 18,
+        rc,
+        sceneSeed + 20
       );
     }
   } else if (vType === 'split_dossier') {
@@ -546,12 +678,24 @@ export function renderSceneFrame(
     // Left / Top Media Frame
     ctx.save();
     ctx.globalAlpha = enter;
-    ctx.fillStyle = isDoc ? '#1C2029' : '#FFFFFF';
-    ctx.strokeStyle = isDoc ? 'rgba(255,255,255,0.14)' : '#18181B';
-    ctx.lineWidth = isDoc ? 1.5 : 2;
-    drawRoundedRect(ctx, mediaX, mediaY, mediaW, mediaH, 10);
-    ctx.fill();
-    ctx.stroke();
+    if (!isDoc && rc) {
+      rc.rectangle(mediaX, mediaY, mediaW, mediaH, {
+        seed: sceneSeed + 10,
+        roughness: 1.15,
+        bowing: 1.1,
+        stroke: '#18181B',
+        strokeWidth: 2,
+        fill: '#FFFFFF',
+        fillStyle: 'solid',
+      });
+    } else {
+      ctx.fillStyle = isDoc ? '#1C2029' : '#FFFFFF';
+      ctx.strokeStyle = isDoc ? 'rgba(255,255,255,0.14)' : '#18181B';
+      ctx.lineWidth = isDoc ? 1.5 : 2;
+      drawRoundedRect(ctx, mediaX, mediaY, mediaW, mediaH, 10);
+      ctx.fill();
+      ctx.stroke();
+    }
 
     if (attachedImg) {
       drawCoverImage(ctx, attachedImg, mediaX + 8, mediaY + 8, mediaW - 16, mediaH - 42, 6, progress);
@@ -634,7 +778,9 @@ export function renderSceneFrame(
       isDoc,
       inkPrimary,
       accentColor,
-      isVertical ? 19 : 19
+      isVertical ? 19 : 19,
+      rc,
+      sceneSeed + 30
     );
   } else if (vType === 'hook_title') {
     const headline = vData.headline || scene.chapterTitle;
@@ -642,8 +788,9 @@ export function renderSceneFrame(
     const statNumber = vData.statNumber;
     const statLabel = vData.statLabel;
 
-    const enter = easeOutCubic(progress / 0.25);
-    const slideY = (1 - enter) * 22;
+    const enter = easeOutCubic(progress / 0.22);
+    const popScale = 0.94 + 0.06 * easeOutBack(progress / 0.28);
+    const slideY = (1 - enter) * 20;
 
     ctx.save();
     ctx.globalAlpha = enter;
@@ -655,26 +802,59 @@ export function renderSceneFrame(
       const bx = padX;
       const by = stageTop + (isVertical ? 8 : stageHeight * 0.08);
 
-      ctx.fillStyle = isDoc ? '#1E2430' : '#FFFFFF';
-      ctx.strokeStyle = isDoc ? 'rgba(245, 158, 11, 0.45)' : '#1D4ED8';
-      ctx.lineWidth = 2;
-      drawRoundedRect(ctx, bx, by, badgeW, badgeH, 12);
-      ctx.fill();
-      ctx.stroke();
+      ctx.save();
+      ctx.translate(bx + badgeW / 2, by + badgeH / 2);
+      ctx.scale(popScale, popScale);
+      ctx.translate(-(bx + badgeW / 2), -(by + badgeH / 2));
+
+      if (!isDoc && rc) {
+        rc.rectangle(bx, by, badgeW, badgeH, {
+          seed: sceneSeed + 41,
+          roughness: 1.25,
+          bowing: 1.1,
+          stroke: '#1D4ED8',
+          strokeWidth: 2,
+          fill: '#FFFFFF',
+          fillStyle: 'solid',
+        });
+        rc.rectangle(bx + 6, by + 6, 12, badgeH - 12, {
+          seed: sceneSeed + 42,
+          roughness: 1.1,
+          stroke: 'none',
+          fill: 'rgba(29, 78, 216, 0.22)',
+          fillStyle: 'hachure',
+          hachureGap: 6,
+        });
+      } else {
+        ctx.fillStyle = isDoc ? '#1E2430' : '#FFFFFF';
+        ctx.strokeStyle = isDoc ? 'rgba(245, 158, 11, 0.45)' : '#1D4ED8';
+        ctx.lineWidth = 2;
+        drawRoundedRect(ctx, bx, by, badgeW, badgeH, 12);
+        ctx.fill();
+        ctx.stroke();
+      }
 
       ctx.font = `700 ${isVertical ? 52 : 60}px "Fraunces", Georgia, serif`;
       ctx.fillStyle = accentColor;
-      ctx.fillText(statNumber, bx + 26, by + (isVertical ? 70 : 88));
+      ctx.fillText(statNumber, bx + 28, by + (isVertical ? 70 : 88));
 
       if (statLabel) {
         ctx.font = `500 ${isVertical ? 19 : 17}px "Plus Jakarta Sans", sans-serif`;
         ctx.fillStyle = inkMuted;
-        const lblLines = wrapTextLines(ctx, statLabel, badgeW - 52).slice(0, 2);
+        const lblLines = wrapTextLines(ctx, statLabel, badgeW - 54).slice(0, 2);
         lblLines.forEach((line, idx) => {
-          ctx.fillText(line, bx + 26, by + (isVertical ? 100 : 122) + idx * 22);
+          ctx.fillText(line, bx + 28, by + (isVertical ? 100 : 122) + idx * 22);
         });
       }
-    } else if (attachedImg && !isVertical) {
+      ctx.restore();
+    }
+
+    let verticalImgBottom = 0;
+    if (!statNumber && attachedImg && isVertical) {
+      const bannerH = Math.min(210, stageHeight * 0.25);
+      drawCoverImage(ctx, attachedImg, padX, stageTop + 6, contentWidth, bannerH, 10, progress);
+      verticalImgBottom = stageTop + 6 + bannerH + 22;
+    } else if (!statNumber && attachedImg && !isVertical) {
       const imgW = contentWidth * 0.34;
       drawCoverImage(ctx, attachedImg, padX, stageTop + 14, imgW, stageHeight * 0.56, 10, progress);
     }
@@ -683,7 +863,11 @@ export function renderSceneFrame(
     const textX = hasLeftCard && !isVertical ? padX + contentWidth * 0.34 + 44 : padX;
     const textMaxW = hasLeftCard && !isVertical ? width - textX - padX : contentWidth;
     const textStartY =
-      statNumber && isVertical ? stageTop + 178 : stageTop + (isVertical ? 32 : 44);
+      statNumber && isVertical
+        ? stageTop + 178
+        : verticalImgBottom > 0
+          ? verticalImgBottom + 24
+          : stageTop + (isVertical ? 32 : 44);
 
     ctx.font = `700 ${isVertical ? 42 : 46}px "Fraunces", Georgia, serif`;
     const hLines = wrapTextLines(ctx, headline, textMaxW).slice(0, 3);
@@ -691,8 +875,18 @@ export function renderSceneFrame(
       const lineY = textStartY + i * (isVertical ? 52 : 56);
       if (i === 0) {
         const uw = ctx.measureText(line).width * easeOutCubic((progress - 0.15) / 0.35);
-        ctx.fillStyle = isDoc ? 'rgba(245, 158, 11, 0.28)' : 'rgba(29, 78, 216, 0.16)';
-        ctx.fillRect(textX, lineY - 12, uw, 16);
+        if (!isDoc && rc && uw > 6) {
+          rc.line(textX, lineY + 8, textX + uw, lineY + 6, {
+            seed: sceneSeed + 45,
+            roughness: 1.6,
+            bowing: 1.4,
+            stroke: '#1D4ED8',
+            strokeWidth: 3.5,
+          });
+        } else {
+          ctx.fillStyle = isDoc ? 'rgba(245, 158, 11, 0.28)' : 'rgba(29, 78, 216, 0.16)';
+          ctx.fillRect(textX, lineY - 12, uw, 16);
+        }
         if (!isDoc && drawPhase > 0.05 && drawPhase < 0.55) {
           activePenTip = { x: textX + uw, y: lineY };
         }
@@ -725,7 +919,9 @@ export function renderSceneFrame(
         isDoc,
         inkPrimary,
         accentColor,
-        isVertical ? 19 : 18
+        isVertical ? 19 : 18,
+        rc,
+        sceneSeed + 50
       );
     }
   } else if (vType === 'highlighter_quote') {
@@ -746,20 +942,38 @@ export function renderSceneFrame(
     ctx.rotate(isDoc ? -0.014 * enter : 0);
     ctx.translate(-(cardX + cardW / 2), -(cardY + cardH / 2));
 
-    ctx.fillStyle = 'rgba(0,0,0,0.22)';
-    drawRoundedRect(ctx, cardX + 6, cardY + 10, cardW, cardH, 10);
-    ctx.fill();
+    if (!isDoc && rc) {
+      rc.rectangle(cardX, cardY, cardW, cardH, {
+        seed: sceneSeed + 60,
+        roughness: 1.2,
+        bowing: 1.1,
+        stroke: '#52525B',
+        strokeWidth: 1.8,
+        fill: cardBg,
+        fillStyle: 'solid',
+      });
+      rc.line(cardX + 32, cardY + 32, cardX + 120, cardY + 32, {
+        seed: sceneSeed + 61,
+        roughness: 1.0,
+        stroke: '#1D4ED8',
+        strokeWidth: 3.5,
+      });
+    } else {
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      drawRoundedRect(ctx, cardX + 6, cardY + 10, cardW, cardH, 10);
+      ctx.fill();
 
-    ctx.fillStyle = cardBg;
-    ctx.strokeStyle = isDoc ? 'rgba(0,0,0,0.08)' : '#D4D4D8';
-    ctx.lineWidth = 1.5;
-    drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 10);
-    ctx.fill();
-    ctx.stroke();
+      ctx.fillStyle = cardBg;
+      ctx.strokeStyle = isDoc ? 'rgba(0,0,0,0.08)' : '#D4D4D8';
+      ctx.lineWidth = 1.5;
+      drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 10);
+      ctx.fill();
+      ctx.stroke();
 
-    ctx.fillStyle = isDoc ? '#E7E2D8' : '#F4F4F5';
-    ctx.fillRect(cardX + 32, cardY + 30, 86, 6);
-    ctx.fillRect(cardX + 128, cardY + 30, 44, 6);
+      ctx.fillStyle = isDoc ? '#E7E2D8' : '#F4F4F5';
+      ctx.fillRect(cardX + 32, cardY + 30, 86, 6);
+      ctx.fillRect(cardX + 128, cardY + 30, 44, 6);
+    }
 
     ctx.font = `600 ${isVertical ? 26 : hasBullets ? 24 : 30}px "Fraunces", Georgia, serif`;
     const innerW = cardW - 72;
@@ -811,7 +1025,9 @@ export function renderSceneFrame(
         isDoc,
         inkPrimary,
         accentColor,
-        isVertical ? 19 : 18
+        isVertical ? 19 : 18,
+        rc,
+        sceneSeed + 70
       );
     }
   } else if (vType === 'bar_chart') {
@@ -831,20 +1047,34 @@ export function renderSceneFrame(
     const hasSideNotes = bullets.length > 0 && !isVertical;
 
     ctx.save();
-    ctx.font = `700 ${isVertical ? 30 : 28}px "Fraunces", Georgia, serif`;
+    ctx.font = `700 ${isVertical ? 28 : 28}px "Fraunces", Georgia, serif`;
     ctx.fillStyle = inkPrimary;
-    ctx.fillText(chartTitle, padX, stageTop + 26);
+    const chartTitleLines = wrapTextLines(ctx, chartTitle, contentWidth).slice(0, 2);
+    chartTitleLines.forEach((line, li) => {
+      ctx.fillText(line, padX, stageTop + 26 + li * 34);
+    });
 
-    const chartTop = stageTop + 68;
-    const chartH = isVertical && bullets.length > 0 ? stageHeight * 0.42 : stageHeight - 130;
+    const titleExtraOffset = chartTitleLines.length > 1 ? 28 : 0;
+    const chartTop = stageTop + 68 + titleExtraOffset;
+    const chartH =
+      (isVertical && bullets.length > 0 ? stageHeight * 0.42 : stageHeight - 130) - titleExtraOffset;
     const chartW = hasSideNotes ? contentWidth * 0.56 : contentWidth;
 
-    ctx.strokeStyle = isDoc ? 'rgba(255,255,255,0.18)' : 'rgba(24,24,27,0.2)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(padX, chartTop + chartH);
-    ctx.lineTo(padX + chartW, chartTop + chartH);
-    ctx.stroke();
+    if (!isDoc && rc) {
+      rc.line(padX, chartTop + chartH, padX + chartW, chartTop + chartH, {
+        seed: sceneSeed + 80,
+        roughness: 1.0,
+        stroke: '#18181B',
+        strokeWidth: 2,
+      });
+    } else {
+      ctx.strokeStyle = isDoc ? 'rgba(255,255,255,0.18)' : 'rgba(24,24,27,0.2)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(padX, chartTop + chartH);
+      ctx.lineTo(padX + chartW, chartTop + chartH);
+      ctx.stroke();
+    }
 
     const gap = isVertical ? 18 : 28;
     const barW = Math.min(110, (chartW - gap * (bars.length + 1)) / bars.length);
@@ -859,14 +1089,29 @@ export function renderSceneFrame(
       const bx = startX + i * (barW + gap);
       const by = chartTop + chartH - curH;
 
-      ctx.fillStyle = bar.highlight ? accentColor : isDoc ? '#334155' : '#CBD5E1';
-      drawRoundedRect(ctx, bx, by, barW, curH, 6);
-      ctx.fill();
+      if (!isDoc && rc && curH > 4) {
+        rc.rectangle(bx, by, barW, curH, {
+          seed: sceneSeed + 82 + i * 7,
+          roughness: 1.1,
+          bowing: 0.9,
+          stroke: '#18181B',
+          strokeWidth: 1.8,
+          fill: bar.highlight ? '#1D4ED8' : '#64748B',
+          fillStyle: 'hachure',
+          fillWeight: bar.highlight ? 2.2 : 1.3,
+          hachureAngle: i % 2 === 0 ? -41 : 45,
+          hachureGap: bar.highlight ? 6 : 8,
+        });
+      } else {
+        ctx.fillStyle = bar.highlight ? accentColor : isDoc ? '#334155' : '#CBD5E1';
+        drawRoundedRect(ctx, bx, by, barW, curH, 6);
+        ctx.fill();
 
-      if (!isDoc) {
-        ctx.strokeStyle = '#18181B';
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
+        if (!isDoc) {
+          ctx.strokeStyle = '#18181B';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
       }
 
       const displayedNum = Math.round(val * stagger);
@@ -875,10 +1120,12 @@ export function renderSceneFrame(
       ctx.textAlign = 'center';
       ctx.fillText(`${displayedNum}${unit}`, bx + barW / 2, by - 10);
 
-      ctx.font = `600 ${isVertical ? 16 : 15}px "Plus Jakarta Sans", sans-serif`;
+      ctx.font = `600 ${isVertical ? 14 : 14}px "Plus Jakarta Sans", sans-serif`;
       ctx.fillStyle = inkMuted;
-      const lbl = bar.label.length > 13 ? `${bar.label.slice(0, 11)}…` : bar.label;
-      ctx.fillText(lbl, bx + barW / 2, chartTop + chartH + 26);
+      const lblLines = wrapTextLines(ctx, bar.label, Math.max(barW + 12, 86)).slice(0, 2);
+      lblLines.forEach((lblLine, lIdx) => {
+        ctx.fillText(lblLine, bx + barW / 2, chartTop + chartH + 22 + lIdx * 17);
+      });
       ctx.textAlign = 'left';
 
       if (!isDoc && stagger > 0.05 && stagger < 0.95) {
@@ -902,7 +1149,9 @@ export function renderSceneFrame(
         isDoc,
         inkPrimary,
         accentColor,
-        isVertical ? 18 : 18
+        isVertical ? 18 : 18,
+        rc,
+        sceneSeed + 95
       );
     }
   } else if (vType === 'timeline') {
@@ -919,22 +1168,35 @@ export function renderSceneFrame(
     const tlReveal = easeOutCubic((progress - 0.1) / 0.55);
 
     ctx.save();
-    ctx.font = `700 ${isVertical ? 30 : 28}px "Fraunces", Georgia, serif`;
+    ctx.font = `700 ${isVertical ? 28 : 28}px "Fraunces", Georgia, serif`;
     ctx.fillStyle = inkPrimary;
-    ctx.fillText(tlTitle, padX, stageTop + 26);
+    const tlTitleLines = wrapTextLines(ctx, tlTitle, contentWidth).slice(0, 2);
+    tlTitleLines.forEach((line, li) => {
+      ctx.fillText(line, padX, stageTop + 26 + li * 34);
+    });
+    const tlExtraOffset = tlTitleLines.length > 1 ? 26 : 0;
 
     if (isVertical) {
       const spineX = padX + 42;
-      const topSpine = stageTop + 78;
+      const topSpine = stageTop + 78 + tlExtraOffset;
       const botSpine = stageTop + stageHeight - 38;
       const span = botSpine - topSpine;
 
-      ctx.strokeStyle = accentColor;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.moveTo(spineX, topSpine);
-      ctx.lineTo(spineX, topSpine + span * tlReveal);
-      ctx.stroke();
+      if (!isDoc && rc && span * tlReveal > 4) {
+        rc.line(spineX, topSpine, spineX, topSpine + span * tlReveal, {
+          seed: sceneSeed + 101,
+          roughness: 1.1,
+          stroke: accentColor,
+          strokeWidth: 3.5,
+        });
+      } else {
+        ctx.strokeStyle = accentColor;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(spineX, topSpine);
+        ctx.lineTo(spineX, topSpine + span * tlReveal);
+        ctx.stroke();
+      }
 
       if (!isDoc && tlReveal > 0.05 && tlReveal < 0.96) {
         activePenTip = { x: spineX, y: topSpine + span * tlReveal };
@@ -947,10 +1209,22 @@ export function renderSceneFrame(
 
         ctx.save();
         ctx.globalAlpha = nodeAlpha;
-        ctx.fillStyle = accentColor;
-        ctx.beginPath();
-        ctx.arc(spineX, ny, 10, 0, Math.PI * 2);
-        ctx.fill();
+        if (!isDoc && rc) {
+          rc.circle(spineX, ny, 20, {
+            seed: sceneSeed + 105 + idx,
+            roughness: 1.2,
+            stroke: accentColor,
+            strokeWidth: 2,
+            fill: accentColor,
+            fillStyle: 'hachure',
+            hachureGap: 4,
+          });
+        } else {
+          ctx.fillStyle = accentColor;
+          ctx.beginPath();
+          ctx.arc(spineX, ny, 10, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
         ctx.font = `700 20px "JetBrains Mono", monospace`;
         ctx.fillStyle = accentColor;
@@ -975,12 +1249,21 @@ export function renderSceneFrame(
       ctx.lineTo(endX, lineY);
       ctx.stroke();
 
-      ctx.strokeStyle = accentColor;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.moveTo(startX, lineY);
-      ctx.lineTo(startX + span * tlReveal, lineY);
-      ctx.stroke();
+      if (!isDoc && rc && span * tlReveal > 4) {
+        rc.line(startX, lineY, startX + span * tlReveal, lineY, {
+          seed: sceneSeed + 115,
+          roughness: 1.0,
+          stroke: accentColor,
+          strokeWidth: 3.5,
+        });
+      } else {
+        ctx.strokeStyle = accentColor;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(startX, lineY);
+        ctx.lineTo(startX + span * tlReveal, lineY);
+        ctx.stroke();
+      }
 
       if (!isDoc && tlReveal > 0.05 && tlReveal < 0.96) {
         activePenTip = { x: startX + span * tlReveal, y: lineY };
@@ -994,13 +1277,24 @@ export function renderSceneFrame(
 
         ctx.save();
         ctx.globalAlpha = nodeAlpha;
-        ctx.fillStyle = bg;
-        ctx.strokeStyle = accentColor;
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.arc(nx, lineY, 11, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+        if (!isDoc && rc) {
+          rc.circle(nx, lineY, 22, {
+            seed: sceneSeed + 120 + idx,
+            roughness: 1.2,
+            stroke: accentColor,
+            strokeWidth: 2.5,
+            fill: bg,
+            fillStyle: 'solid',
+          });
+        } else {
+          ctx.fillStyle = bg;
+          ctx.strokeStyle = accentColor;
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.arc(nx, lineY, 11, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
 
         ctx.font = `700 20px "JetBrains Mono", monospace`;
         ctx.fillStyle = accentColor;
@@ -1040,27 +1334,56 @@ export function renderSceneFrame(
       title: string,
       points: string[],
       accent: string,
-      alpha: number
+      alpha: number,
+      colSeed: number
     ) => {
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.fillStyle = isDoc ? '#1C2029' : '#FFFFFF';
-      ctx.strokeStyle = isDoc ? 'rgba(255,255,255,0.12)' : '#18181B';
-      ctx.lineWidth = isDoc ? 1.5 : 2;
-      drawRoundedRect(ctx, x, y, w, h, 10);
-      ctx.fill();
-      ctx.stroke();
+      if (!isDoc && rc) {
+        rc.rectangle(x, y, w, h, {
+          seed: colSeed,
+          roughness: 1.15,
+          bowing: 1.1,
+          stroke: '#18181B',
+          strokeWidth: 2,
+          fill: '#FFFFFF',
+          fillStyle: 'solid',
+        });
+        rc.rectangle(x + 2, y + 2, w - 4, 8, {
+          seed: colSeed + 1,
+          roughness: 0.9,
+          stroke: 'none',
+          fill: accent,
+          fillStyle: 'hachure',
+          hachureGap: 4,
+        });
+      } else {
+        ctx.fillStyle = isDoc ? '#1C2029' : '#FFFFFF';
+        ctx.strokeStyle = isDoc ? 'rgba(255,255,255,0.12)' : '#18181B';
+        ctx.lineWidth = isDoc ? 1.5 : 2;
+        drawRoundedRect(ctx, x, y, w, h, 10);
+        ctx.fill();
+        ctx.stroke();
 
-      ctx.fillStyle = accent;
-      ctx.fillRect(x, y, w, 4);
+        ctx.fillStyle = accent;
+        ctx.fillRect(x, y, w, 4);
+      }
 
       ctx.font = `700 ${isVertical ? 23 : 22}px "Fraunces", Georgia, serif`;
       ctx.fillStyle = accent;
-      ctx.fillText(title, x + 24, y + 42);
+      let colHeader = title;
+      const maxHeaderW = w - 48;
+      if (ctx.measureText(colHeader).width > maxHeaderW) {
+        while (colHeader.length > 2 && ctx.measureText(`${colHeader}…`).width > maxHeaderW) {
+          colHeader = colHeader.slice(0, -1);
+        }
+        colHeader = `${colHeader.trimEnd()}…`;
+      }
+      ctx.fillText(colHeader, x + 24, y + 42);
 
       let cursorY = y + 80;
       points.forEach((pt, pIdx) => {
-        const ptAlpha = easeOutCubic((progress - 0.18 - pIdx * 0.14) / 0.18);
+        const ptAlpha = easeOutCubic((progress - 0.08 - pIdx * 0.11) / 0.16);
         ctx.save();
         ctx.globalAlpha = alpha * ptAlpha;
         ctx.fillStyle = accent;
@@ -1078,11 +1401,11 @@ export function renderSceneFrame(
       ctx.restore();
     };
 
-    drawColumn(padX, stageTop + 8, colW, colH, leftTitle, leftPts, secondaryColor, leftEnter);
+    drawColumn(padX, stageTop + 8, colW, colH, leftTitle, leftPts, secondaryColor, leftEnter, sceneSeed + 130);
     if (isVertical) {
-      drawColumn(padX, stageTop + colH + 26, colW, colH, rightTitle, rightPts, accentColor, rightEnter);
+      drawColumn(padX, stageTop + colH + 26, colW, colH, rightTitle, rightPts, accentColor, rightEnter, sceneSeed + 140);
     } else {
-      drawColumn(padX + colW + colGap, stageTop + 8, colW, colH, rightTitle, rightPts, accentColor, rightEnter);
+      drawColumn(padX + colW + colGap, stageTop + 8, colW, colH, rightTitle, rightPts, accentColor, rightEnter, sceneSeed + 140);
     }
   } else {
     // vector_sketch — true stroke-by-stroke vector animation + pen tracking + multi-beat bullets
@@ -1104,10 +1427,41 @@ export function renderSceneFrame(
       drawRoundedRect(ctx, boxX - 22, boxY - 22, boxSize + 44, boxSize + 44, 12);
       ctx.fill();
       ctx.restore();
+    } else if (rc) {
+      rc.rectangle(boxX - 18, boxY - 18, boxSize + 36, boxSize + 36, {
+        seed: sceneSeed + 150,
+        roughness: 1.15,
+        bowing: 1.0,
+        stroke: 'rgba(24, 24, 27, 0.26)',
+        strokeWidth: 1.6,
+        fill: '#FFFFFF',
+        fillStyle: 'solid',
+      });
     }
 
+    // Subtle blueprint ghost guide so frame is crisp from 0s before ink traces over it
+    ctx.save();
+    ctx.globalAlpha = 0.09;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = isDoc ? '#18181B' : inkPrimary;
+    for (const stroke of strokes) {
+      const pts = stroke.points;
+      if (pts.length < 2) continue;
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i++) {
+        const px = boxX + (pts[i].x / 200) * boxSize;
+        const py = boxY + (pts[i].y / 200) * boxSize;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
     const totalPoints = strokes.reduce((acc, s) => acc + s.points.length, 0);
-    const drawnBudget = Math.floor(totalPoints * easeInOutQuad(clamp01((progress - 0.08) / 0.58)));
+    const drawnBudget = Math.floor(totalPoints * easeInOutQuad(clamp01((progress - 0.04) / 0.5)));
     let consumed = 0;
 
     ctx.save();
@@ -1180,38 +1534,53 @@ export function renderSceneFrame(
       isDoc,
       inkPrimary,
       accentColor,
-      isVertical ? 19 : 18
+      isVertical ? 19 : 18,
+      rc,
+      sceneSeed + 160
     );
   }
 
-  // 4. Keyword Strip
-  if (vType !== 'vector_sketch' && scene.onScreenKeywords && scene.onScreenKeywords.length > 0) {
-    const kwY = stageBottom + 16;
+  // Close deterministic stage transition envelope
+  ctx.restore();
+
+  // 4 & 5. Footer Strip: Source Citation (Right) + Keyword Strip (Left) with Zero Overlap Guarantee
+  let sourceDisplay = showSourceTags && scene.sourceCitation ? scene.sourceCitation.trim() : '';
+  let sourceReserve = 0;
+  if (sourceDisplay) {
     ctx.save();
-    ctx.font = `600 ${isVertical ? 15 : 14}px "JetBrains Mono", monospace`;
-    let cursorX = padX;
-    scene.onScreenKeywords.slice(0, 3).forEach((kw, i) => {
-      const kwAlpha = easeOutCubic((progress - 0.25 - i * 0.12) / 0.2);
-      ctx.globalAlpha = kwAlpha;
-      const text = i > 0 ? `·   ${kw}` : kw;
-      if (cursorX + ctx.measureText(text).width < width - padX - 180) {
-        ctx.fillStyle = i === 0 ? accentColor : inkMuted;
-        ctx.fillText(text, cursorX, kwY);
-        cursorX += ctx.measureText(text).width + 18;
+    ctx.font = `500 ${isVertical ? 14 : 13}px "JetBrains Mono", monospace`;
+    const maxSourceW = contentWidth * (isVertical ? 0.48 : 0.44);
+    if (ctx.measureText(sourceDisplay).width > maxSourceW) {
+      while (sourceDisplay.length > 4 && ctx.measureText(`${sourceDisplay}…`).width > maxSourceW) {
+        sourceDisplay = sourceDisplay.slice(0, -1);
       }
-    });
+      sourceDisplay = `${sourceDisplay.trimEnd()}…`;
+    }
+    sourceReserve = ctx.measureText(sourceDisplay).width + 24;
+    ctx.globalAlpha = easeOutCubic((progress - 0.12) / 0.2) * 0.85;
+    ctx.fillStyle = inkMuted;
+    ctx.textAlign = 'right';
+    ctx.fillText(sourceDisplay, width - padX, stageBottom + 18);
+    ctx.textAlign = 'left';
     ctx.restore();
   }
 
-  // 5. Source Citation Footer
-  if (showSourceTags && scene.sourceCitation) {
+  if (vType !== 'vector_sketch' && scene.onScreenKeywords && scene.onScreenKeywords.length > 0) {
+    const kwY = stageBottom + 18;
+    const kwMaxRight = width - padX - sourceReserve;
     ctx.save();
-    ctx.globalAlpha = easeOutCubic((progress - 0.12) / 0.2) * 0.85;
-    ctx.font = `500 ${isVertical ? 14 : 13}px "JetBrains Mono", monospace`;
-    ctx.fillStyle = inkMuted;
-    ctx.textAlign = 'right';
-    ctx.fillText(scene.sourceCitation, width - padX, stageBottom + 16);
-    ctx.textAlign = 'left';
+    ctx.font = `600 ${isVertical ? 14 : 14}px "JetBrains Mono", monospace`;
+    let cursorX = padX;
+    scene.onScreenKeywords.slice(0, 3).forEach((kw, i) => {
+      const kwAlpha = easeOutCubic((progress - 0.22 - i * 0.12) / 0.2);
+      ctx.globalAlpha = kwAlpha;
+      const text = i > 0 ? `· ${kw}` : kw;
+      if (cursorX + ctx.measureText(text).width <= kwMaxRight) {
+        ctx.fillStyle = i === 0 ? accentColor : inkMuted;
+        ctx.fillText(text, cursorX, kwY);
+        cursorX += ctx.measureText(text).width + 14;
+      }
+    });
     ctx.restore();
   }
 
@@ -1220,34 +1589,55 @@ export function renderSceneFrame(
     drawPenHand(ctx, activePenTip.x, activePenTip.y, 0.95);
   }
 
-  // 7. Kinetic Subtitles Layer (Locked lower-third safe zone — zero overlap with stage)
+  // 7. Word-by-Word Karaoke Kinetic Subtitles Layer (Locked lower-third safe zone)
   if (showCaptions && scene.narration) {
     const words = scene.narration.trim().split(/\s+/).filter(Boolean);
-    const chunkSize = isVertical ? 5 : 8;
-    const chunks: string[] = [];
-    for (let i = 0; i < words.length; i += chunkSize) {
-      chunks.push(words.slice(i, i + chunkSize).join(' '));
-    }
-    if (chunks.length > 0) {
-      const activeIdx = Math.min(chunks.length - 1, Math.floor(progress * chunks.length));
-      const activeChunk = chunks[activeIdx];
+    if (words.length > 0) {
+      const chunkSize = isVertical ? 4 : 7;
+      const globalWordIdx = Math.min(words.length - 1, Math.floor(progress * words.length));
+      const chunkStart = Math.floor(globalWordIdx / chunkSize) * chunkSize;
+      const chunkWords = words.slice(chunkStart, chunkStart + chunkSize);
+      const localActiveIdx = globalWordIdx - chunkStart;
 
       ctx.save();
-      ctx.font = `600 ${isVertical ? 25 : 23}px "Plus Jakarta Sans", sans-serif`;
-      const textW = Math.min(contentWidth - 36, ctx.measureText(activeChunk).width);
-      const boxW = textW + 44;
+      let fontSize = isVertical ? 26 : 24;
+      ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+      const maxCaptionTextW = contentWidth - 52;
+      let fullChunk = chunkWords.join(' ');
+      while (fontSize > 17 && ctx.measureText(fullChunk).width > maxCaptionTextW) {
+        fontSize -= 2;
+        ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+      }
+
+      const spaceW = ctx.measureText(' ').width;
+      const wordWidths = chunkWords.map((w) => ctx.measureText(w).width);
+      const totalLineW =
+        wordWidths.reduce((a, b) => a + b, 0) + spaceW * Math.max(0, chunkWords.length - 1);
+
+      const boxW = Math.min(contentWidth - 16, totalLineW + 46);
       const boxH = isVertical ? 58 : 50;
       const cx = (width - boxW) / 2;
       const cy = height - (isVertical ? 142 : 74);
 
-      ctx.fillStyle = isDoc ? 'rgba(15, 17, 23, 0.88)' : 'rgba(24, 24, 27, 0.92)';
-      drawRoundedRect(ctx, cx, cy, boxW, boxH, 8);
+      ctx.fillStyle = isDoc ? 'rgba(15, 17, 23, 0.90)' : 'rgba(24, 24, 27, 0.92)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.lineWidth = 1.2;
+      drawRoundedRect(ctx, cx, cy, boxW, boxH, 10);
       ctx.fill();
+      ctx.stroke();
 
-      ctx.fillStyle = '#FFFFFF';
-      ctx.textAlign = 'center';
+      let wordX = width / 2 - totalLineW / 2;
+      const textY = cy + boxH / 2 + 1;
+      ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(activeChunk, width / 2, cy + boxH / 2 + 1, contentWidth - 48);
+
+      chunkWords.forEach((w, wi) => {
+        const isCurrent = wi === localActiveIdx;
+        ctx.font = `${isCurrent ? 700 : 600} ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+        ctx.fillStyle = isCurrent ? '#F59E0B' : '#FFFFFF';
+        ctx.fillText(w, wordX, textY);
+        wordX += wordWidths[wi] + spaceW;
+      });
       ctx.restore();
     }
   }

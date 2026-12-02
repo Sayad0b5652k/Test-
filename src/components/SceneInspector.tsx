@@ -31,6 +31,7 @@ import {
   getSharedAudioContext,
   isAiVoiceOutdated,
 } from '../audio/voiceStudio';
+import { CustomSelect, CustomSelectOption } from './CustomSelect';
 
 interface SceneInspectorProps {
   project: StoryboardProject;
@@ -85,6 +86,24 @@ const GEMINI_VOICES: { id: TtsVoiceName; label: string }[] = [
   { id: 'Puck', label: 'Puck (Gemini Energetic Youth)' },
   { id: 'Zephyr', label: 'Zephyr (Gemini Warm Conversational)' },
 ];
+
+const VOICE_SELECT_OPTIONS: CustomSelectOption[] = [
+  ...FREE_NEURAL_VOICES.map((v) => ({
+    value: v.id,
+    label: v.label,
+    group: 'Free Unlimited Neural Voices (Recommended)',
+  })),
+  ...GEMINI_VOICES.map((v) => ({
+    value: v.id,
+    label: v.label,
+    group: 'Gemini Studio Voices (Auto-Backup on Limit)',
+  })),
+];
+
+const VECTOR_PRESET_OPTIONS: CustomSelectOption[] = Object.values(VECTOR_PRESETS).map((preset) => ({
+  value: preset.id,
+  label: preset.label,
+}));
 
 async function compressImageFileToDataUrl(file: File, maxDim = 900): Promise<string> {
   const bitmapUrl = URL.createObjectURL(file);
@@ -459,19 +478,15 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               <label className="mb-1 block text-[11px] font-medium text-zinc-600">
                 Visual Layout
               </label>
-              <select
+              <CustomSelect
                 value={scene.visualType}
-                onChange={(e) =>
-                  onUpdateScene(scene.id, { visualType: e.target.value as SceneVisualType })
+                onChange={(val) =>
+                  onUpdateScene(scene.id, { visualType: val as SceneVisualType })
                 }
-                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
-              >
-                {VISUAL_TYPE_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                options={VISUAL_TYPE_OPTIONS}
+                ariaLabel="Visual Layout"
+                buttonClassName="py-1.5 text-zinc-900"
+              />
             </div>
           {/* Scene Media & News Clipping Attachment */}
           <div className="rounded-lg border border-zinc-200/80 bg-panel p-3">
@@ -570,25 +585,21 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               <label className="mb-1 block text-[11px] font-medium text-zinc-600">
                 Vector Drawing Preset
               </label>
-              <select
+              <CustomSelect
                 value={scene.visualData.vectorPreset || 'scales'}
-                onChange={(e) =>
+                onChange={(val) =>
                   onUpdateScene(scene.id, {
                     visualData: {
                       ...scene.visualData,
-                      vectorPreset: e.target.value as VectorPresetId,
+                      vectorPreset: val as VectorPresetId,
                       customSvgPaths: undefined,
                     },
                   })
                 }
-                className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
-              >
-                {Object.values(VECTOR_PRESETS).map((preset) => (
-                  <option key={preset.id} value={preset.id}>
-                    {preset.label}
-                  </option>
-                ))}
-              </select>
+                options={VECTOR_PRESET_OPTIONS}
+                ariaLabel="Vector Drawing Preset"
+                buttonClassName="py-1.5 text-zinc-900"
+              />
             </div>
           )}
 
@@ -671,30 +682,16 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
         </div>
 
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <select
+          <CustomSelect
             value={selectedTtsVoice}
-            onChange={(e) => {
+            onChange={(val) => {
               stopPreviewVoice();
-              onChangeTtsVoice(e.target.value as TtsVoiceName);
+              onChangeTtsVoice(val as TtsVoiceName);
             }}
-            aria-label="Select AI narrator voice"
-            className="min-w-[180px] flex-1 rounded-lg border border-zinc-200 bg-panel px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-accent"
-          >
-            <optgroup label="Free Unlimited Neural Voices (Recommended)">
-              {FREE_NEURAL_VOICES.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.label}
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label="Gemini Studio Voices (Auto-Backup on Limit)">
-              {GEMINI_VOICES.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.label}
-                </option>
-              ))}
-            </optgroup>
-          </select>
+            options={VOICE_SELECT_OPTIONS}
+            ariaLabel="Select AI narrator voice"
+            className="min-w-[180px] flex-1"
+          />
 
           <button
             type="button"

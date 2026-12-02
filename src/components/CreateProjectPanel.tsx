@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, BookOpen, FileText, Landmark, Loader2 } from 'lucide-react';
+import { ArrowRight, BookOpen, FileText, Globe, Landmark, Loader2 } from 'lucide-react';
 import {
   AspectRatio,
   ContentNiche,
@@ -9,6 +9,29 @@ import {
   VideoLengthPreset,
   VisualStyle,
 } from '../types/studio';
+import { CustomSelect, CustomSelectOption } from './CustomSelect';
+
+const VISUAL_STYLE_OPTIONS: CustomSelectOption[] = [
+  { value: 'documentary', label: 'Documentary Motion (Vox / Editorial)' },
+  { value: 'whiteboard', label: 'Whiteboard 2.0 (3-Ink Hand Sketch)' },
+];
+
+const ASPECT_RATIO_OPTIONS: CustomSelectOption[] = [
+  { value: '16:9', label: '16:9 YouTube Landscape (1280×720)' },
+  { value: '9:16', label: '9:16 YouTube Shorts (720×1280)' },
+];
+
+const TARGET_LENGTH_OPTIONS: CustomSelectOption[] = [
+  { value: 'short', label: 'Shorts (45–60 sec · 5–6 scenes)' },
+  { value: 'medium', label: 'Standard Explainer (2–4 min · 8–10 scenes)' },
+  { value: 'long', label: 'Deep-Dive (5–8+ min · 12–16 scenes)' },
+];
+
+const LANGUAGE_OPTIONS: CustomSelectOption[] = [
+  { value: 'hinglish', label: 'Hinglish (Devanagari Voice + English Screen)' },
+  { value: 'hindi', label: 'Pure Hindi (Devanagari)' },
+  { value: 'english', label: 'English' },
+];
 
 interface CreateProjectPanelProps {
   onProjectCreated: (project: StoryboardProject) => void;
@@ -53,6 +76,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('16:9');
   const [targetLength, setTargetLength] = useState<VideoLengthPreset>('medium');
   const [language, setLanguage] = useState<ScriptLanguage>('hinglish');
+  const [researchGrounding, setResearchGrounding] = useState(true);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -77,6 +101,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
           targetLength,
           language,
           niche,
+          researchGrounding: mode === 'topic' ? researchGrounding : false,
         }),
       });
       const data = await res.json();
@@ -131,25 +156,25 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
       >
         {/* Mode Switch */}
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1 rounded-lg bg-panel-2 p-1">
+          <div className="flex w-full items-center gap-1 rounded-lg bg-panel-2 p-1 sm:w-auto">
             <button
               type="button"
               onClick={() => setMode('topic')}
-              className={`flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap sm:flex-initial sm:px-3.5 ${
                 mode === 'topic' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900'
               }`}
             >
-              <BookOpen className="h-3.5 w-3.5" />
+              <BookOpen className="h-3.5 w-3.5 shrink-0" />
               Auto-Write from Topic
             </button>
             <button
               type="button"
               onClick={() => setMode('script')}
-              className={`flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap sm:flex-initial sm:px-3.5 ${
                 mode === 'script' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900'
               }`}
             >
-              <FileText className="h-3.5 w-3.5" />
+              <FileText className="h-3.5 w-3.5 shrink-0" />
               Paste My Own Script
             </button>
           </div>
@@ -174,24 +199,38 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
           className="w-full rounded-xl border border-zinc-200 bg-panel p-4 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 outline-none focus:border-accent"
         />
 
-        {/* Quick Topic Prompts */}
+        {/* Quick Topic Prompts + Live Research Toggle */}
         {mode === 'topic' && (
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <span className="text-xs text-zinc-500">Quick ideas:</span>
-            {QUICK_TOPICS.map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                onClick={() => {
-                  setInputText(item.topic);
-                  setNiche(item.niche);
-                  setVisualStyle(item.style);
-                }}
-                className="rounded-md border border-zinc-200/80 bg-panel px-2.5 py-1 text-xs text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-panel-2"
-              >
-                {item.label}
-              </button>
-            ))}
+          <div className="mt-3 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-zinc-500">Quick ideas:</span>
+              {QUICK_TOPICS.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => {
+                    setInputText(item.topic);
+                    setNiche(item.niche);
+                    setVisualStyle(item.style);
+                  }}
+                  className="max-w-full rounded-md border border-zinc-200/80 bg-panel px-2.5 py-1 text-left text-xs text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-panel-2"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-200/80 bg-panel px-3 py-1.5 text-xs text-zinc-700 hover:border-zinc-300">
+              <input
+                type="checkbox"
+                checked={researchGrounding}
+                onChange={(e) => setResearchGrounding(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-[var(--accent)]"
+              />
+              <Globe className="h-3.5 w-3.5 text-accent" />
+              <span className="font-medium">Live News & Wikipedia Grounding</span>
+              <span className="text-zinc-500">(latest facts & citations before scripting)</span>
+            </label>
           </div>
         )}
 
@@ -237,14 +276,12 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             <label className="mb-1.5 block text-xs font-medium text-zinc-700">
               Visual Engine
             </label>
-            <select
+            <CustomSelect
               value={visualStyle}
-              onChange={(e) => setVisualStyle(e.target.value as VisualStyle)}
-              className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-accent"
-            >
-              <option value="documentary">Documentary Motion (Vox / Editorial)</option>
-              <option value="whiteboard">Whiteboard 2.0 (3-Ink Hand Sketch)</option>
-            </select>
+              onChange={(val) => setVisualStyle(val as VisualStyle)}
+              options={VISUAL_STYLE_OPTIONS}
+              ariaLabel="Visual Engine"
+            />
           </div>
 
           {/* Format & Aspect */}
@@ -252,18 +289,16 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             <label className="mb-1.5 block text-xs font-medium text-zinc-700">
               Video Format
             </label>
-            <select
+            <CustomSelect
               value={aspectRatio}
-              onChange={(e) => {
-                const r = e.target.value as AspectRatio;
+              onChange={(val) => {
+                const r = val as AspectRatio;
                 setAspectRatio(r);
                 if (r === '9:16') setTargetLength('short');
               }}
-              className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-accent"
-            >
-              <option value="16:9">16:9 YouTube Landscape (1280×720)</option>
-              <option value="9:16">9:16 YouTube Shorts (720×1280)</option>
-            </select>
+              options={ASPECT_RATIO_OPTIONS}
+              ariaLabel="Video Format"
+            />
           </div>
 
           {/* Target Length */}
@@ -271,15 +306,12 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             <label className="mb-1.5 block text-xs font-medium text-zinc-700">
               Target Video Length
             </label>
-            <select
+            <CustomSelect
               value={targetLength}
-              onChange={(e) => setTargetLength(e.target.value as VideoLengthPreset)}
-              className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-accent"
-            >
-              <option value="short">Shorts (45–60 sec · 5–6 scenes)</option>
-              <option value="medium">Standard Explainer (2–4 min · 8–10 scenes)</option>
-              <option value="long">Deep-Dive (5–8+ min · 12–16 scenes)</option>
-            </select>
+              onChange={(val) => setTargetLength(val as VideoLengthPreset)}
+              options={TARGET_LENGTH_OPTIONS}
+              ariaLabel="Target Video Length"
+            />
           </div>
 
           {/* Narration Language */}
@@ -287,15 +319,12 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             <label className="mb-1.5 block text-xs font-medium text-zinc-700">
               Voiceover Language
             </label>
-            <select
+            <CustomSelect
               value={language}
-              onChange={(e) => setLanguage(e.target.value as ScriptLanguage)}
-              className="w-full rounded-lg border border-zinc-200 bg-panel px-3 py-2 text-xs font-medium text-zinc-800 outline-none focus:border-accent"
-            >
-              <option value="hinglish">Hinglish (Devanagari Voice + English Screen)</option>
-              <option value="hindi">Pure Hindi (Devanagari)</option>
-              <option value="english">English</option>
-            </select>
+              onChange={(val) => setLanguage(val as ScriptLanguage)}
+              options={LANGUAGE_OPTIONS}
+              ariaLabel="Voiceover Language"
+            />
           </div>
 
           {/* Submit */}
@@ -319,6 +348,17 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             </button>
           </div>
         </div>
+
+        {loading && (
+          <p className="mt-4 flex items-center gap-2 rounded-lg border border-zinc-200/80 bg-panel px-4 py-2.5 text-xs text-zinc-600">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent shrink-0" />
+            <span>
+              {mode === 'topic' && researchGrounding
+                ? 'Researching latest news, Wikipedia & web facts, then writing full deep scenes (~15–30s)...'
+                : 'Structuring full scenes, bullet points & visual layouts (~15–25s)...'}
+            </span>
+          </p>
+        )}
 
         {errorMsg && (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50/70 px-4 py-3 text-xs text-red-700">

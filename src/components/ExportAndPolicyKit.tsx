@@ -698,6 +698,39 @@ export const ExportAndPolicyKit: React.FC<ExportAndPolicyKitProps> = ({
             </pre>
           </div>
         )}
+        {project.researchBrief && (
+          <div className="rounded-xl border border-zinc-200/90 bg-white p-5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-zinc-900">
+                Live Research Brief {project.researchBrief.sources.length > 0 ? `(${project.researchBrief.sources.length} Sources)` : ''}
+              </h3>
+              {project.researchBrief.researchedAt && (
+                <span className="font-mono-nums text-[11px] text-zinc-500">
+                  {project.researchBrief.researchedAt.slice(0, 10)}
+                </span>
+              )}
+            </div>
+            {project.researchBrief.sources.length > 0 ? (
+              <>
+                <p className="mt-1 text-[11px] text-zinc-500">
+                  Facts grounded from live news, Wikipedia & web search before scripting.
+                </p>
+                <ul className="mt-3 flex flex-col gap-2 text-xs text-zinc-700">
+                  {project.researchBrief.sources.map((src, i) => (
+                    <li key={i} className="rounded-lg bg-panel px-3 py-2">
+                      <span className="font-semibold text-accent">{src.source}: </span>
+                      <span>{src.title}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-800">
+                Live news and Wikipedia returned 0 direct matches for “{project.researchBrief.query}”. Verify recent dates manually before publishing.
+              </p>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
