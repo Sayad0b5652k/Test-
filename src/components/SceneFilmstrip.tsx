@@ -46,6 +46,7 @@ const SceneThumb: React.FC<{
         totalScenes: project.scenes.length,
         progress: 1,
         visualStyle: project.visualStyle,
+        visualTheme: project.visualTheme,
         aspectRatio: project.aspectRatio,
         showCaptions: settings.showCaptions,
         showSourceTags: false,

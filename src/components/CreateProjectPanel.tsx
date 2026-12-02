@@ -8,12 +8,21 @@ import {
   StoryboardProject,
   VideoLengthPreset,
   VisualStyle,
+  VisualThemePreset,
 } from '../types/studio';
 import { CustomSelect, CustomSelectOption } from './CustomSelect';
 
 const VISUAL_STYLE_OPTIONS: CustomSelectOption[] = [
   { value: 'documentary', label: 'Documentary Motion (Vox / Editorial)' },
   { value: 'whiteboard', label: 'Whiteboard 2.0 (3-Ink Hand Sketch)' },
+];
+
+const VISUAL_THEME_OPTIONS: CustomSelectOption[] = [
+  { value: 'auto', label: 'Auto-Vary Palette (Anti-Repeat)' },
+  { value: 'obsidian', label: 'Obsidian Amber (Dark Documentary)' },
+  { value: 'broadsheet', label: 'Broadsheet Newsprint (Warm Editorial)' },
+  { value: 'crimson_slate', label: 'Crimson Slate (Investigative)' },
+  { value: 'emerald_ink', label: 'Emerald Ink (Policy & Economics)' },
 ];
 
 const ASPECT_RATIO_OPTIONS: CustomSelectOption[] = [
@@ -73,6 +82,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
   const [inputText, setInputText] = useState('');
   const [niche, setNiche] = useState<ContentNiche>('political');
   const [visualStyle, setVisualStyle] = useState<VisualStyle>('documentary');
+  const [visualTheme, setVisualTheme] = useState<'auto' | VisualThemePreset>('auto');
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('16:9');
   const [targetLength, setTargetLength] = useState<VideoLengthPreset>('medium');
   const [language, setLanguage] = useState<ScriptLanguage>('hinglish');
@@ -97,6 +107,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
           mode,
           inputText,
           visualStyle,
+          visualTheme,
           aspectRatio,
           targetLength,
           language,
@@ -327,8 +338,21 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             />
           </div>
 
+          {/* Color Palette (Anti-Repetition) */}
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+              Color Palette
+            </label>
+            <CustomSelect
+              value={visualTheme}
+              onChange={(val) => setVisualTheme(val as 'auto' | VisualThemePreset)}
+              options={VISUAL_THEME_OPTIONS}
+              ariaLabel="Color Palette"
+            />
+          </div>
+
           {/* Submit */}
-          <div className="flex items-end">
+          <div className="flex items-end sm:col-span-2 lg:col-span-3">
             <button
               type="submit"
               disabled={loading}

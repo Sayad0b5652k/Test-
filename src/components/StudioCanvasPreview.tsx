@@ -193,6 +193,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
       totalScenes: project.scenes.length,
       progress: sceneProgress,
       visualStyle: project.visualStyle,
+      visualTheme: project.visualTheme,
       aspectRatio: project.aspectRatio,
       showCaptions: settings.showCaptions,
       showSourceTags: settings.showSourceTags,

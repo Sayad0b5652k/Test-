@@ -4,9 +4,11 @@ import {
   ImagePlus,
   Images,
   Loader2,
+  MessageSquareText,
   Mic,
   Plus,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
@@ -15,11 +17,14 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AiDirectorChatResponse,
   AspectRatio,
   SceneAudioAsset,
+  SceneBackdropMode,
   SceneVisualType,
   StudioAudioSettings,
   VisualStyle,
+  VisualThemePreset,
   StoryboardProject,
   StoryboardScene,
   TtsVoiceName,
@@ -32,6 +37,7 @@ import {
   isAiVoiceOutdated,
 } from '../audio/voiceStudio';
 import { CustomSelect, CustomSelectOption } from './CustomSelect';
+import { AiDirectorChat } from './AiDirectorChat';
 
 interface SceneInspectorProps {
   project: StoryboardProject;
@@ -49,8 +55,20 @@ interface SceneInspectorProps {
   onJumpToTeleprompter: () => void;
   settings: StudioAudioSettings;
   onUpdateProjectStyle: (style: VisualStyle) => void;
+  onUpdateProjectTheme: (theme: VisualThemePreset) => void;
   onUpdateAspectRatio: (ratio: AspectRatio) => void;
   onToggleSetting: (key: 'showCaptions' | 'showSourceTags' | 'showHandInWhiteboard') => void;
+  onApplyDirectorResult: (
+    result: AiDirectorChatResponse
+  ) => Promise<{
+    editedSceneIds: string[];
+    changedNarrationIds: string[];
+    mediaNotices: string[];
+  }>;
+  onRevoiceScenes: (sceneIds: string[]) => Promise<void>;
+  canUndoDirector: boolean;
+  undoDirectorCount: number;
+  onUndoDirectorEdit: () => void;
 }
 
 type InspectorTab = 'words' | 'visual' | 'voice' | 'look';
@@ -66,10 +84,28 @@ const VISUAL_TYPE_OPTIONS: { value: SceneVisualType; label: string }[] = [
   { value: 'news_clipping', label: 'News Clipping + Points' },
   { value: 'split_dossier', label: 'Photo / Split Dossier' },
   { value: 'highlighter_quote', label: 'Paper Quote + Marker' },
+  { value: 'india_map', label: 'India Geo Map (Zoom & States)' },
+  { value: 'flowchart', label: 'Animated Step Flowchart' },
   { value: 'bar_chart', label: 'Animated Bar Chart' },
   { value: 'timeline', label: 'Chronological Timeline' },
   { value: 'comparison', label: 'Pros / Cons Split' },
   { value: 'vector_sketch', label: 'Vector Sketch + Points' },
+];
+
+const MAP_REGION_OPTIONS: CustomSelectOption[] = [
+  { value: 'all', label: 'Full India' },
+  { value: 'north', label: 'North India Zoom' },
+  { value: 'south', label: 'South India Zoom' },
+  { value: 'west', label: 'West India Zoom' },
+  { value: 'east', label: 'East India Zoom' },
+  { value: 'northeast', label: 'North-East India Zoom' },
+];
+
+const THEME_OPTIONS: { id: VisualThemePreset; label: string; swatch: string }[] = [
+  { id: 'obsidian', label: 'Obsidian Amber', swatch: '#F59E0B' },
+  { id: 'broadsheet', label: 'Broadsheet', swatch: '#9A3412' },
+  { id: 'crimson_slate', label: 'Crimson Slate', swatch: '#F43F5E' },
+  { id: 'emerald_ink', label: 'Emerald Ink', swatch: '#10B981' },
 ];
 
 const FREE_NEURAL_VOICES: { id: TtsVoiceName; label: string }[] = [
@@ -145,9 +181,16 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
   onJumpToTeleprompter,
   settings,
   onUpdateProjectStyle,
+  onUpdateProjectTheme,
   onUpdateAspectRatio,
   onToggleSetting,
+  onApplyDirectorResult,
+  onRevoiceScenes,
+  canUndoDirector,
+  undoDirectorCount,
+  onUndoDirectorEdit,
 }) => {
+  const [editorMode, setEditorMode] = useState<'manual' | 'ai_chat'>('manual');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('words');
   const [inspectorError, setInspectorError] = useState<string | null>(null);
   const [mediaBusy, setMediaBusy] = useState<'wiki' | 'cf' | null>(null);
@@ -334,59 +377,103 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Active Scene Editor, split into four tabs so everything has one clear place */}
+      {/* Mode Switcher: Keep Manual Editor 100% intact + toggle to Automatic AI Chat Editor */}
       <div className="rounded-xl border border-zinc-200/90 bg-white p-4">
-        <div className="flex items-center justify-between gap-2 border-b border-zinc-200/70 pb-3">
-          <span className="text-xs font-semibold text-zinc-900">
-            Edit Scene {selectedSceneIndex + 1}
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleGenerateOne}
-              disabled={isBusyThis || Boolean(ttsBatchProgress)}
-              className="flex items-center gap-1.5 rounded-md btn-action px-3 py-1.5 text-xs font-medium disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              {isBusyThis ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <AudioLines className="h-3 w-3" />
-              )}
-              {voiceOutdated ? 'Update Voice' : hasAudio ? 'Regenerate Voice' : 'Generate Voice'}
-            </button>
-            {project.scenes.length > 1 && (
-              <button
-                type="button"
-                onClick={() => onDeleteScene(scene.id)}
-                className="rounded-md border border-zinc-200 p-1.5 text-zinc-500 hover:bg-red-50 hover:text-red-600"
-                title="Delete scene"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            )}
+        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-panel-2 p-1">
+          <button
+            type="button"
+            onClick={() => setEditorMode('manual')}
+            className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+              editorMode === 'manual'
+                ? 'bg-white text-zinc-900 shadow-xs'
+                : 'text-zinc-500 hover:text-zinc-900'
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 text-accent" />
+            Manual Edit
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setEditorMode('ai_chat')}
+            className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+              editorMode === 'ai_chat'
+                ? 'bg-white text-zinc-900 shadow-xs'
+                : 'text-zinc-500 hover:text-zinc-900'
+            }`}
+          >
+            <MessageSquareText className="h-3.5 w-3.5 text-accent" />
+            AI Chat Editor
+          </button>
+        </div>
+
+        {editorMode === 'ai_chat' ? (
+          <div className="mt-3">
+            <AiDirectorChat
+              project={project}
+              selectedSceneIndex={selectedSceneIndex}
+              audioAssets={audioAssets}
+              onApplyDirectorResult={onApplyDirectorResult}
+              onRevoiceScenes={onRevoiceScenes}
+              canUndo={canUndoDirector}
+              undoCount={undoDirectorCount}
+              onUndo={onUndoDirectorEdit}
+              ttsBusySceneId={ttsBusySceneId}
+            />
           </div>
-        </div>
+        ) : (
+          <>
+            <div className="mt-3 flex items-center justify-between gap-2 border-b border-zinc-200/70 pb-3">
+              <span className="text-xs font-semibold text-zinc-900">
+                Edit Scene {selectedSceneIndex + 1}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleGenerateOne}
+                  disabled={isBusyThis || Boolean(ttsBatchProgress)}
+                  className="flex items-center gap-1.5 rounded-md btn-action px-3 py-1.5 text-xs font-medium disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {isBusyThis ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <AudioLines className="h-3 w-3" />
+                  )}
+                  {voiceOutdated ? 'Update Voice' : hasAudio ? 'Regenerate Voice' : 'Generate Voice'}
+                </button>
+                {project.scenes.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteScene(scene.id)}
+                    className="rounded-md border border-zinc-200 p-1.5 text-zinc-500 hover:bg-red-50 hover:text-red-600"
+                    title="Delete scene"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
 
-        <div className="mt-3 grid grid-cols-4 gap-1 rounded-xl bg-panel-2 p-1" role="tablist">
-          {INSPECTOR_TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={inspectorTab === t.id}
-              onClick={() => setInspectorTab(t.id)}
-              className={`rounded-lg px-2 py-1.5 text-xs font-medium transition-colors ${
-                inspectorTab === t.id
-                  ? 'bg-white text-zinc-900 shadow-xs font-semibold'
-                  : 'text-zinc-500 hover:text-zinc-900'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+            <div className="mt-3 grid grid-cols-4 gap-1 rounded-xl bg-panel-2 p-1" role="tablist">
+              {INSPECTOR_TABS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={inspectorTab === t.id}
+                  onClick={() => setInspectorTab(t.id)}
+                  className={`rounded-lg px-2 py-1.5 text-xs font-medium transition-colors ${
+                    inspectorTab === t.id
+                      ? 'bg-white text-zinc-900 shadow-xs font-semibold'
+                      : 'text-zinc-500 hover:text-zinc-900'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
 
-        <div className="mt-4 flex flex-col gap-3">
+            <div className="mt-4 flex flex-col gap-3">
           {inspectorTab === 'words' && (
             <>
             <div>
@@ -488,6 +575,43 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                 buttonClassName="py-1.5 text-zinc-900"
               />
             </div>
+
+            {(['hook_title', 'split_dossier', 'news_clipping', 'highlighter_quote'] as SceneVisualType[]).includes(
+              scene.visualType
+            ) && (
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-600">
+                  Photo Framing Style
+                </label>
+                <div className="flex items-center gap-1 rounded-lg bg-panel-2 p-1">
+                  {([
+                    ['default', 'Editorial Card'],
+                    ['photo_backdrop', 'Full-Bleed Photo Backdrop'],
+                  ] as const).map(([modeId, modeLabel]) => {
+                    const active = (scene.visualData.backdropMode || 'default') === modeId;
+                    return (
+                      <button
+                        key={modeId}
+                        type="button"
+                        onClick={() =>
+                          onUpdateScene(scene.id, {
+                            visualData: {
+                              ...scene.visualData,
+                              backdropMode: modeId as SceneBackdropMode,
+                            },
+                          })
+                        }
+                        className={`flex-1 whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                          active ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900'
+                        }`}
+                      >
+                        {modeLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           {/* Scene Media & News Clipping Attachment */}
           <div className="rounded-lg border border-zinc-200/80 bg-panel p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -659,6 +783,187 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               />
             </div>
           )}
+
+          {scene.visualType === 'india_map' && (
+            <div className="flex flex-col gap-2 rounded-lg border border-zinc-200/80 bg-panel p-3">
+              <span className="text-[11px] font-semibold text-zinc-800">
+                India Geo Map Settings
+              </span>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  type="text"
+                  value={scene.visualData.mapTitle || ''}
+                  placeholder="Map headline (e.g. Seat Shift by State)"
+                  onChange={(e) =>
+                    onUpdateScene(scene.id, {
+                      visualData: { ...scene.visualData, mapTitle: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
+                />
+                <CustomSelect
+                  value={scene.visualData.mapFocusRegion || 'all'}
+                  onChange={(val) =>
+                    onUpdateScene(scene.id, {
+                      visualData: {
+                        ...scene.visualData,
+                        mapFocusRegion: val as 'all' | 'north' | 'south' | 'west' | 'east' | 'northeast',
+                      },
+                    })
+                  }
+                  options={MAP_REGION_OPTIONS}
+                  ariaLabel="Map focus region"
+                  buttonClassName="py-1.5 text-zinc-900"
+                />
+              </div>
+              <input
+                type="text"
+                value={(scene.visualData.highlightedStates || [])
+                  .map((h) => (h.value ? `${h.state}: ${h.value}` : h.state))
+                  .join(', ')}
+                placeholder="States to highlight (e.g. Uttar Pradesh: +Seats, Tamil Nadu: Frozen)"
+                onChange={(e) => {
+                  const parsed = e.target.value
+                    .split(',')
+                    .map((item) => item.trim())
+                    .filter(Boolean)
+                    .slice(0, 8)
+                    .map((entry, idx) => {
+                      const [statePart, ...rest] = entry.split(':');
+                      const colors = ['amber', 'crimson', 'blue', 'emerald'] as const;
+                      return {
+                        state: (statePart || '').trim(),
+                        value: rest.join(':').trim() || undefined,
+                        color: colors[idx % colors.length],
+                      };
+                    });
+                  onUpdateScene(scene.id, {
+                    visualData: { ...scene.visualData, highlightedStates: parsed },
+                  });
+                }}
+                className="w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
+              />
+            </div>
+          )}
+
+          {scene.visualType === 'flowchart' && (
+            <div className="flex flex-col gap-2 rounded-lg border border-zinc-200/80 bg-panel p-3">
+              <span className="text-[11px] font-semibold text-zinc-800">
+                Flowchart Steps (1 per line: Title | Detail)
+              </span>
+              <input
+                type="text"
+                value={scene.visualData.flowTitle || ''}
+                placeholder="Flowchart title"
+                onChange={(e) =>
+                  onUpdateScene(scene.id, {
+                    visualData: { ...scene.visualData, flowTitle: e.target.value },
+                  })
+                }
+                className="w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
+              />
+              <textarea
+                rows={4}
+                value={(scene.visualData.flowSteps || [])
+                  .map((s) => (s.detail ? `${s.step} | ${s.detail}` : s.step))
+                  .join('\n')}
+                placeholder="Census Data | Population counted&#10;Formula | Seat share calculated"
+                onChange={(e) => {
+                  const steps = e.target.value
+                    .split('\n')
+                    .map((line) => line.trim())
+                    .filter(Boolean)
+                    .slice(0, 5)
+                    .map((line, i, arr) => {
+                      const [stepPart, ...rest] = line.split('|');
+                      return {
+                        step: (stepPart || '').trim(),
+                        detail: rest.join('|').trim() || undefined,
+                        badge: `Step ${i + 1}`,
+                        tone: i === arr.length - 1 ? ('accent' as const) : ('neutral' as const),
+                      };
+                    });
+                  onUpdateScene(scene.id, {
+                    visualData: { ...scene.visualData, flowSteps: steps },
+                  });
+                }}
+                className="w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs leading-relaxed text-zinc-900 outline-none focus:border-accent"
+              />
+            </div>
+          )}
+
+          {scene.visualType === 'comparison' && (
+            <div className="flex flex-col gap-2 rounded-lg border border-zinc-200/80 bg-panel p-3">
+              <span className="text-[11px] font-semibold text-zinc-800">
+                Comparison Boxes & Takeaway
+              </span>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  type="text"
+                  value={scene.visualData.leftTitle || ''}
+                  placeholder="Left box title"
+                  onChange={(e) =>
+                    onUpdateScene(scene.id, {
+                      visualData: { ...scene.visualData, leftTitle: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
+                />
+                <input
+                  type="text"
+                  value={scene.visualData.rightTitle || ''}
+                  placeholder="Right box title"
+                  onChange={(e) =>
+                    onUpdateScene(scene.id, {
+                      visualData: { ...scene.visualData, rightTitle: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <textarea
+                  rows={3}
+                  value={(scene.visualData.leftPoints || []).join('\n')}
+                  placeholder="Left points (1 per line, 3-4 recommended)"
+                  onChange={(e) =>
+                    onUpdateScene(scene.id, {
+                      visualData: {
+                        ...scene.visualData,
+                        leftPoints: e.target.value.split('\n').slice(0, 4),
+                      },
+                    })
+                  }
+                  className="w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs leading-relaxed text-zinc-900 outline-none focus:border-accent"
+                />
+                <textarea
+                  rows={3}
+                  value={(scene.visualData.rightPoints || []).join('\n')}
+                  placeholder="Right points (1 per line, 3-4 recommended)"
+                  onChange={(e) =>
+                    onUpdateScene(scene.id, {
+                      visualData: {
+                        ...scene.visualData,
+                        rightPoints: e.target.value.split('\n').slice(0, 4),
+                      },
+                    })
+                  }
+                  className="w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs leading-relaxed text-zinc-900 outline-none focus:border-accent"
+                />
+              </div>
+              <input
+                type="text"
+                value={scene.visualData.comparisonVerdict || ''}
+                placeholder="Bottom takeaway / verdict line (optional)"
+                onChange={(e) =>
+                  onUpdateScene(scene.id, {
+                    visualData: { ...scene.visualData, comparisonVerdict: e.target.value },
+                  })
+                }
+                className="w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 outline-none focus:border-accent"
+              />
+            </div>
+          )}
             </>
           )}
 
@@ -756,6 +1061,32 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               </div>
             </div>
             <div>
+              <p className="mb-1.5 text-[11px] font-medium text-zinc-600">
+                Color Theme (Anti-Repetition)
+              </p>
+              <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-panel-2 p-1">
+                {THEME_OPTIONS.map((t) => {
+                  const active = (project.visualTheme || 'obsidian') === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => onUpdateProjectTheme(t.id)}
+                      className={`flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                        active ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900'
+                      }`}
+                    >
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: t.swatch }}
+                      />
+                      <span className="truncate">{t.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div>
               <p className="mb-1.5 text-[11px] font-medium text-zinc-600">Shape</p>
               <div className="flex items-center gap-1 rounded-lg bg-panel-2 p-1">
                 {([['16:9', '16:9 Long'], ['9:16', '9:16 Shorts']] as const).map(([id, label]) => (
@@ -791,6 +1122,8 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
           </div>
           )}
         </div>
+          </>
+        )}
       </div>
     </div>
   );

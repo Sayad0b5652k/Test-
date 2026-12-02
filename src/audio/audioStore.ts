@@ -9,6 +9,7 @@ import { SceneAudioAsset, TtsVoiceName } from '../types/studio';
 const DB_NAME = 'varnan_studio_audio_v1';
 const STORE = 'scene_audio';
 const BGM_STORE = 'custom_bgm';
+const IMAGES_STORE = 'scene_images';
 
 export interface StoredSceneAudio {
   key: string;
@@ -21,19 +22,32 @@ export interface StoredSceneAudio {
   savedAt: number;
 }
 
+export interface StoredSceneImage {
+  key: string;
+  projectId: string;
+  sceneId: string;
+  imageDataUrl: string;
+  imageCredit?: string;
+  imageSourceUrl?: string;
+  savedAt: number;
+}
+
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
       reject(new Error('IndexedDB not available'));
       return;
     }
-    const req = indexedDB.open(DB_NAME, 2);
+    const req = indexedDB.open(DB_NAME, 3);
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(STORE)) {
         req.result.createObjectStore(STORE, { keyPath: 'key' });
       }
       if (!req.result.objectStoreNames.contains(BGM_STORE)) {
         req.result.createObjectStore(BGM_STORE);
+      }
+      if (!req.result.objectStoreNames.contains(IMAGES_STORE)) {
+        req.result.createObjectStore(IMAGES_STORE, { keyPath: 'key' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -109,9 +123,62 @@ export async function pruneAudioExcept(projectId: string): Promise<void> {
         store.delete(k);
       }
     }
+    if (db.objectStoreNames.contains(IMAGES_STORE)) {
+      const imgStore = db.transaction(IMAGES_STORE, 'readwrite').objectStore(IMAGES_STORE);
+      const imgKeys = await requestToPromise(imgStore.getAllKeys() as IDBRequest<IDBValidKey[]>);
+      for (const k of imgKeys) {
+        if (typeof k === 'string' && !k.startsWith(`${projectId}::`)) {
+          imgStore.delete(k);
+        }
+      }
+    }
     db.close();
   } catch {
     // ignore
+  }
+}
+
+export async function saveSceneImage(
+  projectId: string,
+  sceneId: string,
+  imageDataUrl: string,
+  imageCredit?: string,
+  imageSourceUrl?: string
+): Promise<void> {
+  if (!imageDataUrl) return;
+  try {
+    const db = await openDb();
+    const record: StoredSceneImage = {
+      key: makeKey(projectId, sceneId),
+      projectId,
+      sceneId,
+      imageDataUrl,
+      imageCredit,
+      imageSourceUrl,
+      savedAt: Date.now(),
+    };
+    const tx = db.transaction(IMAGES_STORE, 'readwrite');
+    await requestToPromise(tx.objectStore(IMAGES_STORE).put(record));
+    db.close();
+  } catch {
+    // ignore quota error
+  }
+}
+
+export async function loadProjectImages(projectId: string): Promise<StoredSceneImage[]> {
+  try {
+    const db = await openDb();
+    if (!db.objectStoreNames.contains(IMAGES_STORE)) {
+      db.close();
+      return [];
+    }
+    const all = await requestToPromise(
+      db.transaction(IMAGES_STORE, 'readonly').objectStore(IMAGES_STORE).getAll() as IDBRequest<StoredSceneImage[]>
+    );
+    db.close();
+    return all.filter((r) => r.projectId === projectId);
+  } catch {
+    return [];
   }
 }
 

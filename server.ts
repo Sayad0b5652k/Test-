@@ -1,10 +1,20 @@
 import 'dotenv/config';
+import fs from 'fs';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
+import {
+  attachCloudAudioBuffer,
+  cancelCloudRenderJob,
+  getCloudRenderJob,
+  initCloudRenderJob,
+  isCloudRenderAvailable,
+  runCloudRenderJob,
+  type CloudExportInitPayload,
+} from './src/server/cloudRenderer';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -31,8 +41,16 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// Largest legitimate request is a 25,000-character script, so 1mb is plenty.
-app.use(express.json({ limit: '1mb' }));
+// Dedicated body parsers for Cloud Video Export (scene images up to 25mb, raw WAV audio up to 150mb)
+app.use('/api/export/upload-audio', express.raw({ limit: '150mb', type: 'application/octet-stream' }));
+app.use('/api/export', express.json({ limit: '25mb' }));
+
+// Largest legitimate request on AI/media routes is a 25,000-character script, so keep 1mb strict elsewhere.
+const standardJsonParser = express.json({ limit: '1mb' });
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.path.startsWith('/api/export')) return next();
+  return standardJsonParser(req, res, next);
+});
 
 /**
  * Small in-memory rate limiter (per visitor IP, fixed window).
@@ -70,7 +88,9 @@ function createRateLimiter(max: number, windowMs = 60_000) {
 
 // Limits are per minute per IP. TTS and photo search are higher because "Voice All Scenes"
 // and "Auto Photos" send one request per scene.
-app.use('/api/storyboard', createRateLimiter(10));
+app.use('/api/storyboard/generate', createRateLimiter(10));
+app.use('/api/storyboard/expand', createRateLimiter(12));
+app.use('/api/storyboard/chat-edit', createRateLimiter(30));
 app.use('/api/tts', createRateLimiter(40));
 app.use('/api/media/search-photo', createRateLimiter(40));
 app.use('/api/media/generate-image', createRateLimiter(15));
@@ -149,14 +169,18 @@ function isTransientBusyError(err: unknown): boolean {
   return (
     status === 503 ||
     status === 429 ||
+    status === 504 ||
     lower.includes('503') ||
     lower.includes('429') ||
+    lower.includes('504') ||
     lower.includes('resource_exhausted') ||
     lower.includes('quota') ||
     lower.includes('unavailable') ||
     lower.includes('high demand') ||
     lower.includes('overloaded') ||
     lower.includes('econnreset') ||
+    lower.includes('deadline') ||
+    lower.includes('aborted') ||
     lower.includes('timeout')
   );
 }
@@ -547,11 +571,16 @@ const storyboardSchema = {
           visualType: {
             type: Type.STRING,
             description:
-              'Must be one of: hook_title, news_clipping, split_dossier, highlighter_quote, bar_chart, timeline, comparison, vector_sketch',
+              'Must be one of: hook_title, news_clipping, split_dossier, highlighter_quote, bar_chart, timeline, comparison, india_map, flowchart, vector_sketch',
           },
           visualData: {
             type: Type.OBJECT,
             properties: {
+              backdropMode: {
+                type: Type.STRING,
+                description:
+                  'Either "default" or "photo_backdrop" (use "photo_backdrop" on 2-3 dramatic documentary hook/quote/portrait scenes to show a full-bleed background photo behind high-contrast text).',
+              },
               headline: { type: Type.STRING },
               subheadline: { type: Type.STRING },
               statNumber: { type: Type.STRING },
@@ -568,7 +597,7 @@ const storyboardSchema = {
               },
               imageQuery: {
                 type: Type.STRING,
-                description: '2 to 4 English search words for finding a real historical/editorial photo or illustration.',
+                description: '2 to 4 English search words for finding a REAL photograph or leader portrait (e.g. "Narendra Modi", "Parliament House New Delhi", "Supreme Court of India"). NEVER put vague words like "chart graphic".',
               },
               chartTitle: { type: Type.STRING },
               unit: { type: Type.STRING },
@@ -597,9 +626,65 @@ const storyboardSchema = {
                 },
               },
               leftTitle: { type: Type.STRING },
-              leftPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+              leftPoints: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'MUST contain 3 to 4 detailed, fact-packed points (8-16 words each) so the left comparison box looks rich and balanced.',
+              },
               rightTitle: { type: Type.STRING },
-              rightPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+              rightPoints: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'MUST contain 3 to 4 detailed, fact-packed points (8-16 words each) so the right comparison box looks rich and balanced.',
+              },
+              comparisonVerdict: {
+                type: Type.STRING,
+                description: 'Crisp 1-line analytical takeaway summarizing the core difference.',
+              },
+              mapTitle: { type: Type.STRING },
+              mapFocusRegion: {
+                type: Type.STRING,
+                description: 'One of: all, north, south, west, east, northeast',
+              },
+              highlightedStates: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    state: { type: Type.STRING, description: 'Full Indian state name e.g. Uttar Pradesh, Tamil Nadu, Maharashtra, Bihar, Kerala' },
+                    value: { type: Type.STRING, description: 'Short stat badge e.g. 80 Seats or +18%' },
+                    color: { type: Type.STRING, description: 'amber | crimson | blue | emerald' },
+                  },
+                  required: ['state'],
+                },
+              },
+              mapPins: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    label: { type: Type.STRING },
+                    lon: { type: Type.NUMBER },
+                    lat: { type: Type.NUMBER },
+                    note: { type: Type.STRING },
+                  },
+                  required: ['label', 'lon', 'lat'],
+                },
+              },
+              flowTitle: { type: Type.STRING },
+              flowSteps: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    step: { type: Type.STRING, description: 'Short 3-6 word process node title' },
+                    detail: { type: Type.STRING, description: '6-12 word explanation of what happens at this step' },
+                    badge: { type: Type.STRING, description: 'Optional step tag e.g. Art. 82 or Step 1' },
+                    tone: { type: Type.STRING, description: 'neutral | accent | alert' },
+                  },
+                  required: ['step'],
+                },
+              },
               sketchTitle: { type: Type.STRING },
               conceptTag: { type: Type.STRING },
               vectorPreset: {
@@ -635,6 +720,8 @@ const ALLOWED_VISUAL_TYPES = new Set([
   'bar_chart',
   'timeline',
   'comparison',
+  'india_map',
+  'flowchart',
   'vector_sketch',
 ]);
 
@@ -661,7 +748,16 @@ function normalizeSceneRecord(
   defaultVisualType: string,
   topicFallback: string
 ) {
-  const vd = {
+  const vd: Record<string, unknown> & {
+    headline?: string;
+    bulletPoints?: string[];
+    imageQuery?: string;
+    flowTitle?: string;
+    flowSteps?: Array<{ step: string; detail?: string; badge?: string; tone?: string }>;
+    quote?: string;
+    backdropMode?: 'default' | 'photo_backdrop';
+    vectorPreset?: string;
+  } = {
     ...(typeof scene.visualData === 'object' && scene.visualData !== null
       ? (scene.visualData as Record<string, unknown>)
       : {}),
@@ -700,7 +796,7 @@ function normalizeSceneRecord(
     visualType = defaultVisualType;
   }
 
-  // Prevent canvas fallback to fake placeholder Option A / 1950 timeline if model omitted structured data
+  // Prevent canvas fallback to fake placeholder data if structured items are missing
   if (visualType === 'bar_chart') {
     const bars = Array.isArray(vd.bars)
       ? vd.bars.filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object' && 'label' in b && 'value' in b))
@@ -720,16 +816,67 @@ function normalizeSceneRecord(
       vd.events = events.slice(0, 5);
     }
   } else if (visualType === 'comparison') {
-    const leftPts = Array.isArray(vd.leftPoints) ? vd.leftPoints.map(String).filter(Boolean) : [];
-    const rightPts = Array.isArray(vd.rightPoints) ? vd.rightPoints.map(String).filter(Boolean) : [];
+    let leftPts = Array.isArray(vd.leftPoints) ? vd.leftPoints.map(String).filter(Boolean) : [];
+    let rightPts = Array.isArray(vd.rightPoints) ? vd.rightPoints.map(String).filter(Boolean) : [];
     if (leftPts.length === 0 && rightPts.length === 0) {
       if (bulletPoints.length >= 2) {
         const mid = Math.ceil(bulletPoints.length / 2);
-        vd.leftPoints = bulletPoints.slice(0, mid);
-        vd.rightPoints = bulletPoints.slice(mid);
+        leftPts = bulletPoints.slice(0, mid);
+        rightPts = bulletPoints.slice(mid);
       } else {
         visualType = 'split_dossier';
       }
+    }
+    if (visualType === 'comparison') {
+      // Ensure neither side looks sparse if extra summary bullets exist
+      if (leftPts.length < 3 && bulletPoints.length > 0) {
+        for (const bp of bulletPoints) {
+          if (leftPts.length >= 3) break;
+          if (!leftPts.includes(bp) && !rightPts.includes(bp)) leftPts.push(bp);
+        }
+      }
+      if (rightPts.length < 3 && bulletPoints.length > 0) {
+        for (const bp of [...bulletPoints].reverse()) {
+          if (rightPts.length >= 3) break;
+          if (!rightPts.includes(bp) && !leftPts.includes(bp)) rightPts.push(bp);
+        }
+      }
+      vd.leftPoints = leftPts.slice(0, 4);
+      vd.rightPoints = rightPts.slice(0, 4);
+    }
+  } else if (visualType === 'india_map') {
+    const states = Array.isArray(vd.highlightedStates)
+      ? vd.highlightedStates.filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object' && 'state' in s))
+      : [];
+    const pins = Array.isArray(vd.mapPins)
+      ? vd.mapPins.filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object' && 'label' in p))
+      : [];
+    if (states.length === 0 && pins.length === 0) {
+      visualType = 'split_dossier';
+    } else {
+      vd.highlightedStates = states.slice(0, 8);
+      vd.mapPins = pins.slice(0, 6);
+    }
+  } else if (visualType === 'flowchart') {
+    const steps = Array.isArray(vd.flowSteps)
+      ? vd.flowSteps.filter(
+          (st): st is { step: string; detail?: string; badge?: string; tone?: string } =>
+            Boolean(st && typeof st === 'object' && 'step' in st && typeof (st as { step?: unknown }).step === 'string')
+        )
+      : [];
+    if (steps.length < 2) {
+      if (bulletPoints.length >= 3) {
+        vd.flowSteps = bulletPoints.slice(0, 4).map((bp, sIdx) => ({
+          step: bp.split(/[:—–-]/)[0].trim().slice(0, 38),
+          detail: bp.slice(0, 74),
+          badge: `Step ${sIdx + 1}`,
+          tone: sIdx === bulletPoints.length - 1 ? 'accent' : 'neutral',
+        }));
+      } else {
+        visualType = 'split_dossier';
+      }
+    } else {
+      vd.flowSteps = steps.slice(0, 5);
     }
   } else if ((visualType === 'news_clipping' || visualType === 'highlighter_quote') && !String(vd.quote || '').trim()) {
     if (narration) {
@@ -741,6 +888,7 @@ function normalizeSceneRecord(
   if (typeof vd.vectorPreset === 'string' && !ALLOWED_VECTOR_PRESETS.has(vd.vectorPreset)) {
     vd.vectorPreset = 'scales';
   }
+  vd.backdropMode = vd.backdropMode === 'photo_backdrop' ? 'photo_backdrop' : 'default';
 
   const rawImageQuery = String(vd.imageQuery || '').trim();
   const safeImageQuery =
@@ -768,8 +916,56 @@ function normalizeSceneRecord(
       headline: String(vd.headline || chapterTitle),
       bulletPoints,
       imageQuery: safeImageQuery,
+    } as Record<string, unknown> & {
+      headline: string;
+      bulletPoints: string[];
+      imageQuery: string;
+      flowTitle?: string;
+      flowSteps?: Array<{ step: string; detail?: string; badge?: string; tone?: string }>;
+      quote?: string;
+      backdropMode?: 'default' | 'photo_backdrop';
     },
   };
+}
+
+/** Anti-repetitive YouTube monetization pass: breaks back-to-back duplicate templates and adds dynamic photo backdrops */
+function diversifyNormalizedScenes(scenes: ReturnType<typeof normalizeSceneRecord>[], visualStyle: string) {
+  for (let i = 0; i < scenes.length; i++) {
+    const cur = scenes[i];
+    const prev = i > 0 ? scenes[i - 1] : null;
+    if (prev && cur.visualType === prev.visualType) {
+      if (cur.visualType === 'split_dossier') {
+        const bps = cur.visualData.bulletPoints || [];
+        if (bps.length >= 3) {
+          cur.visualType = 'flowchart';
+          cur.visualData.flowTitle = cur.visualData.headline || cur.chapterTitle;
+          cur.visualData.flowSteps = bps.slice(0, 4).map((b, bi) => ({
+            step: b.split(/[,:–-]/)[0].trim().slice(0, 34),
+            detail: b,
+            badge: `0${bi + 1}`,
+            tone: bi === bps.length - 1 ? 'accent' : 'neutral',
+          }));
+        } else {
+          cur.visualType = 'highlighter_quote';
+          cur.visualData.quote = cur.visualData.quote || cur.narration.slice(0, 155);
+        }
+      } else if (cur.visualType === 'hook_title') {
+        cur.visualType = 'split_dossier';
+      }
+    }
+
+    // Assign Dhruv/Nitish full-bleed photo_backdrop on selective key scenes in documentary mode
+    if (visualStyle === 'documentary') {
+      const supportsBackdrop =
+        cur.visualType === 'hook_title' ||
+        cur.visualType === 'highlighter_quote' ||
+        cur.visualType === 'news_clipping';
+      if (supportsBackdrop && (i === 0 || i % 4 === 3)) {
+        cur.visualData.backdropMode = 'photo_backdrop';
+      }
+    }
+  }
+  return scenes;
 }
 
 function decodeXmlEntities(str: string): string {
@@ -990,6 +1186,20 @@ app.post('/api/storyboard/generate', async (req: Request, res: Response) => {
         ? await fetchTopicResearch(inputText, true)
         : { contextText: '', sources: [], researchedAt: new Date().toISOString() };
 
+    const visualThemeInput = pick(
+      body.visualTheme,
+      ['auto', 'obsidian', 'broadsheet', 'crimson_slate', 'emerald_ink'] as const,
+      'auto'
+    );
+    const themePool = ['obsidian', 'broadsheet', 'crimson_slate', 'emerald_ink'] as const;
+    const topicHash = Array.from(String(inputText)).reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0);
+    const visualTheme =
+      visualThemeInput === 'auto'
+        ? niche === 'study' && visualStyle === 'whiteboard'
+          ? 'emerald_ink'
+          : themePool[topicHash % themePool.length]
+        : visualThemeInput;
+
     const sceneRange =
       targetLength === 'short'
         ? '5 to 6 fast-paced scenes (total ~60-75 seconds, 30-42 spoken words per scene = ~200 words total)'
@@ -1008,13 +1218,13 @@ app.post('/api/storyboard/generate', async (req: Request, res: Response) => {
       mode === 'script'
         ? `The user provided their OWN SCRIPT below. Preserve the user's meaning, facts, and structure faithfully—split their script cleanly into ${sceneRange} and design rich matching visualData for every scene.`
         : `Generate a complete, high-retention, deeply informative YouTube explainer storyboard on the topic below with ${sceneRange}.
-- Follow a real documentary/teacher narrative arc: Scene 1 (gripping 5-second hook without "Hello friends"), Scene 2 (what actually happened / latest development with exact dates & names), Middle Scenes (historical context, constitutional/scientific mechanism, exact numbers/data, stakeholder perspectives or counter-arguments, real-world example), Final Scene (what happens next + sharp takeaway question).
+- Follow a real documentary/teacher narrative arc: Scene 1 (gripping 5-second hook without "Hello friends"), Scene 2 (what actually happened / latest development with exact dates & names), Middle Scenes (historical context, constitutional/scientific/geographical breakdown, step-by-step cause/effect flowchart, exact numbers/data chart, stakeholder comparison, real-world example), Final Scene (what happens next + sharp takeaway question).
 - NEVER write shallow 1-line summaries. Every scene narration MUST explain the WHY and HOW with concrete facts, numbers, dates, names, articles/formulas, or examples.`;
 
     const styleRule =
       visualStyle === 'whiteboard'
-        ? 'Prioritize vector_sketch, timeline, comparison, and hook_title visual types with clear study concepts, 3-4 analytical bulletPoints, imageQuery, and clean vectorPreset.'
-        : 'Mix visual types dynamically across scenes (hook_title -> news_clipping -> split_dossier -> bar_chart -> timeline -> comparison -> highlighter_quote) like Vox / Nitish Rajput editorial explainers. EVERY single scene MUST include 3-4 concrete bulletPoints AND an English imageQuery.';
+        ? 'Mix vector_sketch, flowchart, india_map (whenever geography/states are relevant), bar_chart, timeline, comparison, and hook_title visual types with clear study concepts, 3-4 analytical bulletPoints, imageQuery, and clean vectorPreset. Never use the same visualType consecutively.'
+        : 'ANTI-REPETITION VISUAL VARIETY (Crucial for Vox / Dhruv Rathee / Nitish Rajput quality & YouTube monetization): Rotate diverse visualTypes dynamically — NEVER repeat the same visualType back-to-back! Use "india_map" whenever Indian states/regions/demographics/elections are discussed; use "flowchart" for processes/bills/cause-and-effect chains; use "bar_chart" whenever seats/money/growth numbers are compared; set backdropMode="photo_backdrop" on 2-3 key hook/quote/portrait scenes so full-bleed photos sit behind crisp typography. For person/leader/institution scenes, write exact real English person or place names in imageQuery (e.g. "Narendra Modi", "Supreme Court of India") so real portraits & photos load cleanly.';
 
     const nicheRule =
       niche === 'political'
@@ -1022,7 +1232,7 @@ app.post('/api/storyboard/generate', async (req: Request, res: Response) => {
         : 'Maintain an engaging, crystal-clear educational tone for students with accurate formulas/concepts, step-by-step reasoning, and NCERT/textbook-style sourceCitation tags.';
 
     const systemInstruction =
-      `You are an expert YouTube Documentary & Educational Video Producer. Today's date is ${todayStr}. Produce deeply researched, substantive, policy-safe, high-retention storyboards. Never invent unverified post-date events, never produce thin 1-sentence filler scenes, and never leave bulletPoints or imageQuery empty.`;
+      `You are an expert YouTube Documentary & Educational Video Producer. Today's date is ${todayStr}. Produce deeply researched, substantive, visually diverse, policy-safe storyboards. Never repeat static layouts consecutively, never leave comparison boxes sparse (always 3-4 full points per side), and never use vague abstract words in imageQuery.`;
 
     const researchBlock = research.contextText
       ? `\nLIVE VERIFIED RESEARCH BRIEF (Fetched ${todayStr} — prioritize exact dates, names, numbers, and provisions from these sources):\n${research.contextText}\n`
@@ -1041,16 +1251,18 @@ ${researchBlock}
 MANDATORY VisualData Rules (NEVER leave headline, bulletPoints, or imageQuery empty on ANY scene):
 - Always populate "headline" (punchy 4-8 word English title)
 - Always populate "bulletPoints" with 3-4 substantive factual points (6-14 words each with real stats/dates/reasons)
-- Always populate "imageQuery" with 2-4 concrete English photo search words (e.g. "Indian Parliament building", "Supreme Court Delhi", "Isaac Newton")
+- Always populate "imageQuery" with 2-4 REAL English photo/portrait keywords (e.g. "Narendra Modi", "Indian Parliament building", "Supreme Court New Delhi", "Isaac Newton portrait")
 - Set "durationSec" realistically to match spoken length (~words / 2.5 seconds).
-1. hook_title: headline, subheadline, optional statNumber & statLabel, 3-4 bulletPoints, imageQuery.
+1. hook_title: headline, subheadline, optional statNumber & statLabel, optional backdropMode ("photo_backdrop"|"default"), 3-4 bulletPoints, imageQuery.
 2. news_clipping: publicationName, publicationDate, quote (1-2 factual lines), highlightPhrase (exact substring of quote), attribution, 3-4 bulletPoints, imageQuery.
-3. split_dossier: headline, 3-4 bulletPoints, imageQuery.
-4. highlighter_quote: quote, highlightPhrase, attribution, 3-4 bulletPoints, imageQuery.
-5. bar_chart: chartTitle, unit, bars (3 to 5 items with numeric value), 3-4 bulletPoints, imageQuery.
+3. split_dossier: headline, 3-4 bulletPoints, imageQuery (real person/place/photo query!).
+4. highlighter_quote: quote, highlightPhrase, attribution, optional backdropMode ("photo_backdrop"|"default"), 3-4 bulletPoints, imageQuery.
+5. bar_chart: chartTitle, unit, bars (3 to 5 items with numeric value — use this whenever comparing seats, budgets, percentages, rankings!), 3-4 bulletPoints, imageQuery.
 6. timeline: timelineTitle, events (3 to 5 items with year & short label), 3-4 bulletPoints, imageQuery.
-7. comparison: leftTitle, leftPoints (3 bullets), rightTitle, rightPoints (3 bullets), bulletPoints (3-4 summary bullets), imageQuery.
-8. vector_sketch: sketchTitle, conceptTag, vectorPreset (parliament|scales|ballot|map_pin|atom|prism_ray|brain|chart_trend|book|globe|megaphone|shield), 3-4 bulletPoints, imageQuery.
+7. comparison: leftTitle, leftPoints (STRICTLY 3 to 4 rich, concrete bullets of 8-15 words each!), rightTitle, rightPoints (STRICTLY 3 to 4 rich, concrete bullets of 8-15 words each!), comparisonVerdict (1-line summary), bulletPoints, imageQuery.
+8. india_map: mapTitle, mapFocusRegion ('all'|'north'|'south'|'west'|'east'|'northeast'), highlightedStates (2 to 6 Indian states with exact full state name + short stat value + color 'amber'|'crimson'|'blue'|'emerald'), optional mapPins, 3-4 bulletPoints, imageQuery.
+9. flowchart: flowTitle, flowSteps (3 to 4 sequential cause-effect/process steps with step, detail, badge, tone 'neutral'|'accent'|'alert'), 3-4 bulletPoints, imageQuery.
+10. vector_sketch: sketchTitle, conceptTag, vectorPreset (parliament|scales|ballot|map_pin|atom|prism_ray|brain|chart_trend|book|globe|megaphone|shield), 3-4 bulletPoints, imageQuery.
 
 User Input (${mode === 'script' ? 'User Script' : 'Topic'}):
 """
@@ -1062,7 +1274,7 @@ ${inputText.trim()}
 - viralHooks (array of 3 objects: { angle, text })
 - thumbnail ({ headlineText, subText, visualConcept, colorTip })
 - policyGuide ({ disclosureRecommended: boolean, recommendedCategory: string, monetizationSafetyNotes: string[] })
-- scenes (array matching the exact count & deep word-count target; each scene has: chapterTitle, durationSec, narration, deliveryCue, onScreenKeywords[], sourceCitation, visualType, visualData { headline, subheadline, statNumber, statLabel, quote, highlightPhrase, attribution, publicationName, publicationDate, bulletPoints[], imageQuery, chartTitle, unit, bars[{label,value,highlight}], timelineTitle, events[{year,label}], leftTitle, leftPoints[], rightTitle, rightPoints[], sketchTitle, conceptTag, vectorPreset }).`;
+- scenes (array matching the exact count & deep word-count target; each scene has: chapterTitle, durationSec, narration, deliveryCue, onScreenKeywords[], sourceCitation, visualType, visualData { backdropMode, headline, subheadline, statNumber, statLabel, quote, highlightPhrase, attribution, publicationName, publicationDate, bulletPoints[], imageQuery, chartTitle, unit, bars[{label,value,highlight}], timelineTitle, events[{year,label}], leftTitle, leftPoints[], rightTitle, rightPoints[], comparisonVerdict, mapTitle, mapFocusRegion, highlightedStates[{state,value,color}], mapPins[{label,lon,lat,note}], flowTitle, flowSteps[{step,detail,badge,tone}], sketchTitle, conceptTag, vectorPreset }).`;
 
     let rawText = '';
     try {
@@ -1078,7 +1290,9 @@ ${inputText.trim()}
               responseSchema: storyboardSchema,
               thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             },
-          })
+          }),
+          1,
+          28_000
         );
       } catch (primaryErr) {
         if (shouldTryNextModel(primaryErr)) {
@@ -1114,11 +1328,14 @@ ${inputText.trim()}
     const parsed = parseModelJson(rawText);
     const topicFallback = inputText.replace(/[^\x20-\x7E]/g, ' ').trim() || 'documentary analysis';
 
-    const scenes = Array.isArray(parsed.scenes)
-      ? parsed.scenes.map((scene: Record<string, unknown>, idx: number) =>
-          normalizeSceneRecord(scene, idx, 'scene', 0, 'split_dossier', topicFallback)
-        )
-      : [];
+    const scenes = diversifyNormalizedScenes(
+      Array.isArray(parsed.scenes)
+        ? parsed.scenes.map((scene: Record<string, unknown>, idx: number) =>
+            normalizeSceneRecord(scene, idx, 'scene', 0, 'split_dossier', topicFallback)
+          )
+        : [],
+      visualStyle
+    );
 
     res.json({
       id: `proj_${Date.now()}`,
@@ -1126,6 +1343,7 @@ ${inputText.trim()}
       topic: inputText.slice(0, 120),
       niche,
       visualStyle,
+      visualTheme,
       aspectRatio,
       language,
       viralHooks: Array.isArray(parsed.viralHooks) ? parsed.viralHooks : [],
@@ -1255,13 +1473,407 @@ ${langRule}`;
     // use the real chapter count (not the capped list) so new scene ids never collide with old ones
     const startNum = Array.isArray(body.existingChapters) ? body.existingChapters.length : 0;
     const topicFallback = topic.replace(/[^\x20-\x7E]/g, ' ').trim() || 'documentary explainer';
-    const scenes = Array.isArray(parsed.scenes)
-      ? parsed.scenes.map((scene: Record<string, unknown>, idx: number) =>
-          normalizeSceneRecord(scene, idx, 'scene_exp', startNum, 'split_dossier', topicFallback)
-        )
-      : [];
+    const scenes = diversifyNormalizedScenes(
+      Array.isArray(parsed.scenes)
+        ? parsed.scenes.map((scene: Record<string, unknown>, idx: number) =>
+            normalizeSceneRecord(scene, idx, 'scene_exp', startNum, 'split_dossier', topicFallback)
+          )
+        : [],
+      visualStyle
+    );
 
     res.json({ scenes });
+  } catch (err) {
+    handleGeminiError(err, res);
+  }
+});
+
+app.post('/api/storyboard/chat-edit', async (req: Request, res: Response) => {
+  try {
+    const body = req.body ?? {};
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    if (message.length < 2 || message.length > 1500) {
+      return res.status(400).json({ error: 'Please write a short instruction (2-1500 characters).' });
+    }
+
+    const rawProject = (body.project || {}) as Record<string, unknown>;
+    const rawScenes = Array.isArray(rawProject.scenes) ? rawProject.scenes : [];
+    if (rawScenes.length === 0) {
+      return res.status(400).json({ error: 'No scenes found in the current project.' });
+    }
+
+    const activeSceneIndex = Math.max(
+      0,
+      Math.min(rawScenes.length - 1, Number(body.activeSceneIndex ?? 0) || 0)
+    );
+    const title = String(rawProject.title || 'Varnan Explainer').slice(0, 180);
+    const topic = String(rawProject.topic || title).slice(0, 220);
+    const niche = pick(rawProject.niche, ['political', 'study'] as const, 'political');
+    const visualStyle = pick(rawProject.visualStyle, ['documentary', 'whiteboard'] as const, 'documentary');
+    const visualTheme = pick(
+      rawProject.visualTheme,
+      ['obsidian', 'broadsheet', 'crimson_slate', 'emerald_ink'] as const,
+      'obsidian'
+    );
+    const aspectRatio = pick(rawProject.aspectRatio, ['16:9', '9:16'] as const, '16:9');
+    const language = pick(rawProject.language, ['hinglish', 'hindi', 'english'] as const, 'hinglish');
+    const explicitVerify = body.verifyFacts === true;
+
+    const needsFactCheck =
+      explicitVerify ||
+      /\b(verify|check|fact|latest|recent|update|stats|data|sahi|galat|galti|proof|source|2025|2026|2027|news|search)\b/i.test(
+        message
+      );
+
+    const activeSceneObj = (rawScenes[activeSceneIndex] || {}) as Record<string, unknown>;
+    const activeChapter = String(activeSceneObj.chapterTitle || '');
+    const research = needsFactCheck
+      ? await fetchTopicResearch(`${topic} ${activeChapter} ${message}`.slice(0, 180), true)
+      : { contextText: '', sources: [], researchedAt: new Date().toISOString() };
+
+    const history = Array.isArray(body.history)
+      ? body.history
+          .slice(-6)
+          .map((h: unknown) => {
+            const item = h as { role?: string; text?: string };
+            const role = item.role === 'assistant' ? 'Director' : 'Creator';
+            return `${role}: ${String(item.text || '').slice(0, 240)}`;
+          })
+          .join('\n')
+      : '';
+
+    const sceneDigest = rawScenes.map((s: unknown, i: number) => {
+      const sc = (s || {}) as Record<string, unknown>;
+      const vd = (sc.visualData || {}) as Record<string, unknown>;
+      return {
+        sceneIndex: i,
+        sceneNumber: i + 1,
+        chapterTitle: String(sc.chapterTitle || ''),
+        durationSec: Number(sc.durationSec || 6),
+        visualType: String(sc.visualType || 'hook_title'),
+        narration: String(sc.narration || '').slice(0, 650),
+        onScreenKeywords: Array.isArray(sc.onScreenKeywords) ? sc.onScreenKeywords.slice(0, 4) : [],
+        sourceCitation: sc.sourceCitation ? String(sc.sourceCitation) : '',
+        hasPhotoAttached: Boolean(sc.hasImage),
+        visualData: {
+          backdropMode: vd.backdropMode || 'default',
+          headline: vd.headline || '',
+          subheadline: vd.subheadline || '',
+          quote: vd.quote || '',
+          highlightPhrase: vd.highlightPhrase || '',
+          bulletPoints: Array.isArray(vd.bulletPoints) ? vd.bulletPoints.slice(0, 4) : [],
+          imageQuery: vd.imageQuery || '',
+          chartTitle: vd.chartTitle,
+          unit: vd.unit,
+          bars: vd.bars,
+          timelineTitle: vd.timelineTitle,
+          events: vd.events,
+          leftTitle: vd.leftTitle,
+          leftPoints: vd.leftPoints,
+          rightTitle: vd.rightTitle,
+          rightPoints: vd.rightPoints,
+          comparisonVerdict: vd.comparisonVerdict,
+          mapTitle: vd.mapTitle,
+          mapFocusRegion: vd.mapFocusRegion,
+          highlightedStates: vd.highlightedStates,
+          flowTitle: vd.flowTitle,
+          flowSteps: vd.flowSteps,
+          sketchTitle: vd.sketchTitle,
+          conceptTag: vd.conceptTag,
+          vectorPreset: vd.vectorPreset,
+        },
+      };
+    });
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const langRule =
+      language === 'hindi'
+        ? 'Write updated narration in natural conversational Hindi using Devanagari script.'
+        : language === 'english'
+          ? 'Write updated narration in clear, crisp English.'
+          : 'CRITICAL FOR NARRATION: Write Hindi words in Devanagari script with English technical/political keywords (e.g. "2026 के बाद India में seats 850 तक बढ़ सकती हैं।"). NEVER use Romanized Hindi in narration.';
+
+    const chatEditSchema = {
+      type: Type.OBJECT,
+      properties: {
+        assistantReply: {
+          type: Type.STRING,
+          description: 'Short friendly Hinglish reply describing ONLY the actual field changes placed in operations.',
+        },
+        operations: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              op: {
+                type: Type.STRING,
+                description: 'One of: update_scene, add_scene, delete_scene, update_project_style',
+              },
+              sceneIndex: {
+                type: Type.INTEGER,
+                description:
+                  '0-based scene index to modify/delete, or insert position for add_scene (defaults to active scene).',
+              },
+              summary: {
+                type: Type.STRING,
+                description: 'Ultra-short chip label (3-7 words), e.g. "Scene 2: Switched to India Map"',
+              },
+              fetchNewPhoto: {
+                type: Type.BOOLEAN,
+                description:
+                  'Set true when adding, changing, or enabling a real photo/portrait or photo_backdrop on this scene.',
+              },
+              generateAiImagePrompt: {
+                type: Type.STRING,
+                description:
+                  'ONLY set this if the creator specifically asks to generate custom AI artwork/illustration instead of a real photo.',
+              },
+              visualType: {
+                type: Type.STRING,
+                description:
+                  'Set when changing layout: hook_title, news_clipping, split_dossier, highlighter_quote, bar_chart, timeline, comparison, india_map, flowchart, or vector_sketch',
+              },
+              chapterTitle: { type: Type.STRING },
+              durationSec: { type: Type.NUMBER },
+              narration: {
+                type: Type.STRING,
+                description: 'Updated spoken script for this scene whenever content/facts/length changes.',
+              },
+              onScreenKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
+              sourceCitation: {
+                type: Type.STRING,
+                description: 'Verified source tag, e.g. "Source: ECI / Lok Sabha 2026"',
+              },
+              visualData: {
+                ...storyboardSchema.properties.scenes.items.properties.visualData,
+                description:
+                  'REQUIRED for update_scene/add_scene whenever visual content changes: include changed headline, backdropMode ("photo_backdrop"|"default"), 3-4 concrete bulletPoints, imageQuery (real English photo keywords), or chart/map/flowchart/comparison items.',
+              },
+              visualTheme: { type: Type.STRING },
+              visualStyle: { type: Type.STRING },
+              aspectRatio: { type: Type.STRING },
+            },
+            required: ['op', 'sceneIndex', 'summary'],
+          },
+        },
+      },
+      required: ['assistantReply', 'operations'],
+    };
+
+    const systemInstruction = `You are the live AI Video Co-Director inside Varnan Studio. Today's date is ${todayStr}.
+The creator is watching their video preview (currently focused on Scene #${activeSceneIndex + 1}) and telling you changes in Hinglish/English/Hindi.
+Your job: convert their request into exact, non-destructive JSON edit operations where every requested change is ACTUALLY written into the JSON fields.
+Rules:
+1. CRITICAL: NEVER leave an update_scene operation empty with only "summary"! You MUST write the actual new values into visualData (e.g. visualData.bulletPoints, visualData.backdropMode, visualData.headline, visualData.imageQuery, visualData.bars, visualData.highlightedStates, visualData.flowSteps) and top-level narration / visualType / sourceCitation / fetchNewPhoto.
+2. If user says "is scene", "yahan", "this scene", target sceneIndex = ${activeSceneIndex}. If they say "scene 3", target sceneIndex = 2 (0-based).
+3. When adding points, deepening content, or verifying facts, ALWAYS put 3-4 dense, concrete factual bulletPoints (8-16 words each with real stats/dates from research brief) inside visualData.bulletPoints AND update narration + sourceCitation + durationSec to match!
+4. Never leave bars (<2), events (<2), flowSteps (<2), leftPoints/rightPoints (<3 each), or highlightedStates empty when using those visualTypes.
+5. Set visualData.backdropMode = "photo_backdrop" AND fetchNewPhoto = true (with real English photo keywords in visualData.imageQuery) whenever user wants a Dhruv Rathee / Nitish Rajput style full-bleed photo backdrop or new photo.
+6. ${langRule}
+7. Inside assistantReply, describe ONLY edits actually present in operations[].`;
+
+    const prompt = `Project Metadata:
+- Title: "${title}"
+- Topic: "${topic}"
+- Niche: ${niche} | Style: ${visualStyle} | Theme: ${visualTheme} | Aspect: ${aspectRatio} | Language: ${language}
+- Currently Focused Scene: Scene #${activeSceneIndex + 1} (sceneIndex ${activeSceneIndex})
+${research.contextText ? `\nLIVE VERIFIED RESEARCH BRIEF (${todayStr} — extract exact numbers/dates/names/sources into visualData.bulletPoints, narration & sourceCitation):\n${research.contextText}\n` : ''}
+${history ? `\nRecent Director Chat:\n${history}\n` : ''}
+Current Scenes Digest JSON:
+${JSON.stringify(sceneDigest)}
+
+Creator's Instruction:
+"""
+${message}
+"""`;
+
+    let rawText = '';
+    try {
+      let response;
+      try {
+        response = await runAcrossGeminiKeys(
+          undefined,
+          (ai) =>
+            ai.models.generateContent({
+              model: MODELS.textPrimary,
+              contents: prompt,
+              config: {
+                systemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema: chatEditSchema,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              },
+            }),
+          0,
+          22_000
+        );
+      } catch (primaryErr) {
+        if (shouldTryNextModel(primaryErr)) {
+          response = await runAcrossGeminiKeys(
+            undefined,
+            (ai) =>
+              ai.models.generateContent({
+                model: MODELS.textFallback,
+                contents: prompt,
+                config: {
+                  systemInstruction,
+                  responseMimeType: 'application/json',
+                  responseSchema: chatEditSchema,
+                },
+              }),
+            0,
+            20_000
+          );
+        } else {
+          throw primaryErr;
+        }
+      }
+      rawText = (response.text ?? '{}').trim();
+    } catch (geminiErr) {
+      if (shouldTryNextModel(geminiErr)) {
+        const backupJson = await generateJsonWithFallbackProviders(
+          systemInstruction,
+          `${prompt}\n\nReturn strictly valid JSON with "assistantReply" (string) and "operations" (array of { op, sceneIndex, summary, fetchNewPhoto, visualType, chapterTitle, narration, onScreenKeywords, sourceCitation, visualData, visualTheme, visualStyle, aspectRatio }).`
+        );
+        if (!backupJson) throw geminiErr;
+        rawText = backupJson;
+      } else {
+        throw geminiErr;
+      }
+    }
+
+    const parsed = parseModelJson(rawText) as {
+      assistantReply?: string;
+      operations?: Record<string, unknown>[];
+    };
+    const topicFallback = topic.replace(/[^\x20-\x7E]/g, ' ').trim() || 'documentary explainer';
+    const rawOps = Array.isArray(parsed.operations) ? parsed.operations : [];
+
+    const normalizedOps = rawOps
+      .map((opObj, opIdx) => {
+        const opKind = pick(
+          opObj.op,
+          ['update_scene', 'add_scene', 'delete_scene', 'update_project_style'] as const,
+          'update_scene'
+        );
+        const summary = String(opObj.summary || opKind).slice(0, 90);
+
+        if (opKind === 'update_project_style') {
+          return {
+            op: opKind,
+            summary,
+            ...(opObj.visualTheme
+              ? {
+                  visualTheme: pick(
+                    opObj.visualTheme,
+                    ['obsidian', 'broadsheet', 'crimson_slate', 'emerald_ink'] as const,
+                    visualTheme
+                  ),
+                }
+              : {}),
+            ...(opObj.visualStyle
+              ? { visualStyle: pick(opObj.visualStyle, ['documentary', 'whiteboard'] as const, visualStyle) }
+              : {}),
+            ...(opObj.aspectRatio
+              ? { aspectRatio: pick(opObj.aspectRatio, ['16:9', '9:16'] as const, aspectRatio) }
+              : {}),
+          };
+        }
+
+        const rawTargetIdx = Number.isFinite(Number(opObj.sceneIndex))
+          ? Number(opObj.sceneIndex)
+          : activeSceneIndex;
+
+        if (opKind === 'delete_scene') {
+          const clamped = Math.max(0, Math.min(rawScenes.length - 1, rawTargetIdx));
+          return { op: opKind, sceneIndex: clamped, summary };
+        }
+
+        if (opKind === 'add_scene') {
+          const insertAt = Math.max(0, Math.min(rawScenes.length, rawTargetIdx));
+          const normalized = normalizeSceneRecord(
+            opObj,
+            opIdx,
+            'scene_ai_add',
+            insertAt,
+            'split_dossier',
+            topicFallback
+          );
+          return {
+            op: opKind,
+            sceneIndex: insertAt,
+            summary,
+            fetchNewPhoto: opObj.fetchNewPhoto !== false,
+            generateAiImagePrompt:
+              typeof opObj.generateAiImagePrompt === 'string' && opObj.generateAiImagePrompt.trim()
+                ? opObj.generateAiImagePrompt.trim().slice(0, 300)
+                : undefined,
+            normalizedScene: normalized,
+          };
+        }
+
+        // update_scene: merge AI patch carefully onto existing scene
+        const targetIdx = Math.max(0, Math.min(rawScenes.length - 1, rawTargetIdx));
+        const existing = (rawScenes[targetIdx] || {}) as Record<string, unknown>;
+        const existingVd =
+          typeof existing.visualData === 'object' && existing.visualData !== null
+            ? (existing.visualData as Record<string, unknown>)
+            : {};
+        const patchVd =
+          typeof opObj.visualData === 'object' && opObj.visualData !== null
+            ? (opObj.visualData as Record<string, unknown>)
+            : {};
+
+        const mergedRaw: Record<string, unknown> = {
+          chapterTitle: opObj.chapterTitle ?? existing.chapterTitle,
+          durationSec: opObj.durationSec ?? existing.durationSec,
+          narration: opObj.narration ?? existing.narration,
+          deliveryCue: existing.deliveryCue,
+          onScreenKeywords:
+            Array.isArray(opObj.onScreenKeywords) && opObj.onScreenKeywords.length > 0
+              ? opObj.onScreenKeywords
+              : existing.onScreenKeywords,
+          sourceCitation: opObj.sourceCitation ?? existing.sourceCitation,
+          visualType: opObj.visualType ?? existing.visualType,
+          visualData: { ...existingVd, ...patchVd },
+        };
+
+        const normalized = normalizeSceneRecord(
+          mergedRaw,
+          targetIdx,
+          'scene_ai_edit',
+          0,
+          String(existing.visualType || 'split_dossier'),
+          topicFallback
+        );
+        // Keep exact original scene ID so existing audio assets stay mapped cleanly
+        if (typeof existing.id === 'string' && existing.id) {
+          normalized.id = existing.id;
+        }
+        normalized.sceneNumber = targetIdx + 1;
+
+        return {
+          op: 'update_scene' as const,
+          sceneIndex: targetIdx,
+          summary,
+          fetchNewPhoto: Boolean(opObj.fetchNewPhoto),
+          generateAiImagePrompt:
+            typeof opObj.generateAiImagePrompt === 'string' && opObj.generateAiImagePrompt.trim()
+              ? opObj.generateAiImagePrompt.trim().slice(0, 300)
+              : undefined,
+          normalizedScene: normalized,
+        };
+      })
+      .slice(0, 8);
+
+    res.json({
+      assistantReply:
+        typeof parsed.assistantReply === 'string' && parsed.assistantReply.trim()
+          ? parsed.assistantReply.trim()
+          : 'Changes apply kar diye gaye hain. Preview check kar lein.',
+      operations: normalizedOps,
+      researchedSources: research.sources,
+    });
   } catch (err) {
     handleGeminiError(err, res);
   }
@@ -1445,19 +2057,39 @@ async function fetchCommonsAttribution(
   }
 }
 
-function isCleanPhotoCandidate(url: string, title: string): boolean {
-  // Only Wikimedia COMMONS files: they are freely licensed. Pictures stored directly on Wikipedia
-  // (/wikipedia/en/...) are often "fair use" and must not be reused in monetized videos.
-  if (!url.startsWith(COMMONS_UPLOAD_PREFIX)) return false;
-  const lower = `${url} ${title}`.toLowerCase();
-  if (lower.includes('.svg')) return false;
-  if (/(^|[_\s/-])(flag|emblem|coat_of_arms|seal_of|logo|icon|locator|signature|page_\d+|scan)([_\s./-]|$)/i.test(lower)) {
+const ALLOWED_FREE_IMAGE_HOSTS = new Set([
+  'upload.wikimedia.org',
+  'api.openverse.org',
+  'api.openverse.engineering',
+  'live.staticflickr.com',
+  'images.pexels.com',
+  'cdn.pixabay.com',
+]);
+
+function isCleanPhotoCandidate(url: string, title: string, allowOpenverseHosts = false): boolean {
+  if (!url.startsWith('https://')) return false;
+  if (!allowOpenverseHosts && !url.startsWith(COMMONS_UPLOAD_PREFIX)) {
     return false;
   }
-  return /\.(jpe?g|webp|png)(\?|$)/i.test(url);
+  if (allowOpenverseHosts) {
+    try {
+      const host = new URL(url).hostname.toLowerCase();
+      if (!url.startsWith(COMMONS_UPLOAD_PREFIX) && !ALLOWED_FREE_IMAGE_HOSTS.has(host) && !host.endsWith('.wikimedia.org') && !host.endsWith('.openverse.org') && !host.endsWith('.openverse.engineering')) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  const lower = `${url} ${title}`.toLowerCase();
+  if (lower.includes('.svg')) return false;
+  if (/(^|[_\s/-])(flag|coat_of_arms|seal_of|logo|icon|locator|signature|page_\d+|scan)([_\s./-]|$)/i.test(lower)) {
+    return false;
+  }
+  return /\.(jpe?g|webp|png)(\?|$)/i.test(url) || allowOpenverseHosts;
 }
 
-// Editorial Real Photo Search (Wikipedia lead photography FIRST -> Wikimedia Commons fallback, proxied safely)
+// Editorial Real Photo Search (Wikipedia lead portraits/photography -> Wikimedia Commons -> Openverse CC/PD fallback)
 app.post('/api/media/search-photo', async (req: Request, res: Response) => {
   try {
     const query = String(req.body?.query || '')
@@ -1470,23 +2102,39 @@ app.post('/api/media/search-photo', async (req: Request, res: Response) => {
     }
 
     const headers = { 'User-Agent': 'VarnanStudio/1.0 (educational explainer app)' };
-    const candidates: { thumbUrl: string; credit: string; title: string; isJpeg: boolean }[] = [];
+    const candidates: { thumbUrl: string; credit: string; title: string; sourceUrl?: string; isJpeg: boolean; isCommons: boolean }[] = [];
     const seenUrls = new Set<string>();
 
-    const pushCandidate = (thumbUrl: string, credit: string, title: string) => {
-      if (seenUrls.has(thumbUrl)) return;
-      if (!isCleanPhotoCandidate(thumbUrl, title)) return;
+    const pushCandidate = (
+      thumbUrl: string,
+      credit: string,
+      title: string,
+      options: { sourceUrl?: string; allowOpenverse?: boolean } = {}
+    ) => {
+      if (!thumbUrl || seenUrls.has(thumbUrl)) return;
+      const isCommons = thumbUrl.startsWith(COMMONS_UPLOAD_PREFIX);
+      if (!isCleanPhotoCandidate(thumbUrl, title, Boolean(options.allowOpenverse))) return;
       seenUrls.add(thumbUrl);
-      const isJpeg = /\.(jpe?g|webp)(\?|$)/i.test(thumbUrl);
-      candidates.push({ thumbUrl, credit, title, isJpeg });
+      const isJpeg = /\.(jpe?g|webp)(\?|$)/i.test(thumbUrl) || Boolean(options.allowOpenverse);
+      candidates.push({ thumbUrl, credit, title, sourceUrl: options.sourceUrl, isJpeg, isCommons });
     };
 
-    const words = query.split(/\s+/).filter(Boolean);
-    const searchCandidates =
-      words.length > 2 ? [query, words.slice(0, 3).join(' '), words.slice(0, 2).join(' ')] : [query];
+    // Strip generic filler words ("portrait", "photo", "image") so Wikipedia finds exact person/place pages
+    const strippedForWiki = query
+      .replace(/\b(portrait|photo|photograph|picture|image|illustration|map|chart|graph)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const words = (strippedForWiki.length >= 3 ? strippedForWiki : query).split(/\s+/).filter(Boolean);
+    const searchCandidates = Array.from(
+      new Set(
+        words.length > 2
+          ? [strippedForWiki || query, query, words.slice(0, 3).join(' '), words.slice(0, 2).join(' ')]
+          : [strippedForWiki || query, query]
+      )
+    ).filter((s) => s.length >= 2);
 
-    for (const candidateQuery of Array.from(new Set(searchCandidates))) {
-      // Strategy 1: English Wikipedia article lead photos (editorial, relevant, high signal)
+    for (const candidateQuery of searchCandidates) {
+      // Strategy 1: English Wikipedia article lead photos (best for real people, leaders, buildings, historical subjects)
       const wpUrl =
         'https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrlimit=8&prop=pageimages&piprop=thumbnail&pithumbsize=960&format=json&gsrsearch=' +
         encodeURIComponent(candidateQuery);
@@ -1508,10 +2156,10 @@ app.post('/api/media/search-photo', async (req: Request, res: Response) => {
 
       if (candidates.filter((c) => c.isJpeg).length >= 3) break;
 
-      // Strategy 2: Wikimedia Commons File search (prefer real JPEG/WebP photographs)
+      // Strategy 2: Wikimedia Commons File search (supports portraits & documentary photos cleanly)
       const commonsUrl =
         'https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=8&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=900&format=json&gsrsearch=' +
-        encodeURIComponent(`${candidateQuery} photo`);
+        encodeURIComponent(candidateQuery);
       const wikiRes = await fetch(commonsUrl, { headers, signal: AbortSignal.timeout(5500) }).catch(() => null);
       if (wikiRes?.ok) {
         const json = (await wikiRes.json()) as {
@@ -1543,6 +2191,38 @@ app.post('/api/media/search-photo', async (req: Request, res: Response) => {
       if (candidates.length >= 4) break;
     }
 
+    // Strategy 3: Openverse Free CC/PD API fallback when Wikipedia/Commons return < 2 real photos
+    if (candidates.length < 2) {
+      const ovUrl = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(
+        searchCandidates[0] || query
+      )}&license_type=commercial,modification&page_size=6&mature=false`;
+      const ovRes = await fetch(ovUrl, { headers, signal: AbortSignal.timeout(5000) }).catch(() => null);
+      if (ovRes?.ok) {
+        const ovJson = (await ovRes.json()) as {
+          results?: {
+            title?: string;
+            url?: string;
+            thumbnail?: string;
+            creator?: string;
+            license?: string;
+            foreign_landing_url?: string;
+          }[];
+        };
+        for (const item of ovJson.results || []) {
+          const imgUrl = item.thumbnail || item.url || '';
+          if (!imgUrl) continue;
+          const creator = (item.creator || 'Creator').replace(/\s+/g, ' ').trim().slice(0, 40);
+          const lic = (item.license || 'CC').toUpperCase();
+          pushCandidate(
+            imgUrl,
+            `Photo: ${creator} / ${lic} / Openverse`,
+            item.title || query,
+            { sourceUrl: item.foreign_landing_url, allowOpenverse: true }
+          );
+        }
+      }
+    }
+
     // Rank real JPEG/WebP photos ahead of PNG diagrams
     const ordered = [
       ...candidates.filter((c) => c.isJpeg),
@@ -1556,10 +2236,12 @@ app.post('/api/media/search-photo', async (req: Request, res: Response) => {
     }
 
     const chosen = ordered[offset % ordered.length];
-    const attribution = await fetchCommonsAttribution(chosen.thumbUrl, headers);
+    const attribution = chosen.isCommons
+      ? await fetchCommonsAttribution(chosen.thumbUrl, headers)
+      : null;
     const imgRes = await fetch(chosen.thumbUrl, { headers, signal: AbortSignal.timeout(6500) });
     if (!imgRes.ok) {
-      return res.status(502).json({ error: 'Could not download Wikimedia photo.' });
+      return res.status(502).json({ error: 'Could not download editorial photo.' });
     }
 
     const contentType = imgRes.headers.get('content-type') || 'image/jpeg';
@@ -1573,7 +2255,7 @@ app.post('/api/media/search-photo', async (req: Request, res: Response) => {
       credit: attribution?.credit || chosen.credit,
       author: attribution?.author || '',
       license: attribution?.license || '',
-      sourceUrl: attribution?.sourceUrl || '',
+      sourceUrl: attribution?.sourceUrl || chosen.sourceUrl || '',
       title: chosen.title,
       totalMatches: ordered.length,
     });
@@ -1665,6 +2347,126 @@ app.post('/api/media/generate-image', async (req: Request, res: Response) => {
   } catch (err) {
     sendServerError(res, err, 'Cloudflare image generation failed.');
   }
+});
+
+// ---------------- Cloud FFmpeg High-Quality Export Routes (720p / 1080p / 2160p 4K) ----------------
+const SAFE_JOB_ID_RE = /^exp_\d+_[a-z0-9]+$/i;
+
+app.get('/api/export/capabilities', (_req: Request, res: Response) => {
+  res.json({
+    cloudFfmpeg: isCloudRenderAvailable(),
+    maxResolution: '2160p',
+  });
+});
+
+app.post('/api/export/init', (req: Request, res: Response) => {
+  try {
+    if (!isCloudRenderAvailable()) {
+      return res.status(501).json({ error: 'Server FFmpeg renderer is not available on this host.' });
+    }
+    const body = (req.body || {}) as Partial<CloudExportInitPayload>;
+    if (!body.project || !Array.isArray(body.project.scenes) || body.project.scenes.length === 0) {
+      return res.status(400).json({ error: 'Project scenes are required.' });
+    }
+    const startIdx = Math.max(0, Number(body.sceneRange?.startIdx ?? 0));
+    const endIdx = Math.min(body.project.scenes.length - 1, Number(body.sceneRange?.endIdx ?? body.project.scenes.length - 1));
+    const durations = Array.isArray(body.timelineDurations) ? body.timelineDurations.map(Number) : [];
+    const resolution = body.resolution === '2160p' || body.resolution === '720p' ? body.resolution : '1080p';
+
+    const job = initCloudRenderJob({
+      project: body.project,
+      sceneRange: { startIdx, endIdx },
+      timelineDurations: durations,
+      resolution,
+      settings: {
+        showCaptions: Boolean(body.settings?.showCaptions ?? true),
+        showSourceTags: Boolean(body.settings?.showSourceTags ?? true),
+        showHandInWhiteboard: Boolean(body.settings?.showHandInWhiteboard ?? true),
+      },
+    });
+    res.json({ jobId: job.id, totalFrames: job.totalFrames, fps: job.fps, filename: job.filename });
+  } catch (err) {
+    sendServerError(res, err, 'Failed to initialize cloud video export.');
+  }
+});
+
+app.post('/api/export/upload-audio/:jobId', (req: Request, res: Response) => {
+  try {
+    const jobId = String(req.params.jobId || '');
+    if (!SAFE_JOB_ID_RE.test(jobId)) return res.status(400).json({ error: 'Invalid job ID.' });
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (buf.length < 44) return res.status(400).json({ error: 'Audio payload is empty.' });
+    const result = attachCloudAudioBuffer(jobId, buf);
+    if (!result.ok) return res.status(404).json({ error: 'Export job not found.' });
+    res.json({ ok: true, bytes: buf.length, format: result.format || 'wav' });
+  } catch (err) {
+    sendServerError(res, err, 'Failed to store export audio.');
+  }
+});
+
+app.post('/api/export/start/:jobId', (req: Request, res: Response) => {
+  try {
+    const jobId = String(req.params.jobId || '');
+    if (!SAFE_JOB_ID_RE.test(jobId)) return res.status(400).json({ error: 'Invalid job ID.' });
+    const job = getCloudRenderJob(jobId);
+    if (!job) return res.status(404).json({ error: 'Export job not found.' });
+    if (job.status === 'initialized') {
+      void runCloudRenderJob(jobId);
+    }
+    res.json({ started: true, totalFrames: job.totalFrames });
+  } catch (err) {
+    sendServerError(res, err, 'Failed to start cloud render.');
+  }
+});
+
+app.get('/api/export/status/:jobId', (req: Request, res: Response) => {
+  const jobId = String(req.params.jobId || '');
+  if (!SAFE_JOB_ID_RE.test(jobId)) return res.status(400).json({ error: 'Invalid job ID.' });
+  const job = getCloudRenderJob(jobId);
+  if (!job) return res.status(404).json({ error: 'Export job not found.' });
+  const elapsedSec = job.startedAt ? Math.max(0.1, (Date.now() - job.startedAt) / 1000) : 0;
+  res.json({
+    id: job.id,
+    status: job.status,
+    percent: job.percent,
+    currentFrame: job.currentFrame,
+    totalFrames: job.totalFrames,
+    fps: job.fps,
+    elapsedSec,
+    resolution: job.resolution,
+    filename: job.filename,
+    fileSizeBytes: job.fileSizeBytes || 0,
+    error: job.error,
+  });
+});
+
+app.post('/api/export/cancel/:jobId', (req: Request, res: Response) => {
+  const jobId = String(req.params.jobId || '');
+  if (!SAFE_JOB_ID_RE.test(jobId)) return res.status(400).json({ error: 'Invalid job ID.' });
+  cancelCloudRenderJob(jobId);
+  res.json({ cancelled: true });
+});
+
+app.get('/api/export/download/:jobId', (req: Request, res: Response) => {
+  const jobId = String(req.params.jobId || '');
+  if (!SAFE_JOB_ID_RE.test(jobId)) return res.status(400).json({ error: 'Invalid job ID.' });
+  const job = getCloudRenderJob(jobId);
+  if (!job || job.status !== 'ready' || !fs.existsSync(job.outPath)) {
+    return res.status(404).json({ error: 'Rendered video is not ready yet.' });
+  }
+  const customName = typeof req.query.name === 'string'
+    ? req.query.name.replace(/[^a-z0-9._-]/gi, '').slice(0, 80)
+    : '';
+  const finalName = customName && customName.endsWith('.mp4') ? customName : job.filename;
+  if (req.query.inline === '1') {
+    return res.sendFile(job.outPath, {
+      headers: {
+        'Content-Type': 'video/mp4',
+        'Content-Disposition': `inline; filename="${finalName}"`,
+      },
+    });
+  }
+  return res.download(job.outPath, finalName);
 });
 
 async function startServer() {
