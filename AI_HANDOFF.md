@@ -176,3 +176,19 @@ Format:
 - unverified:
   - Physical Android Chrome inside AI Studio host iframe `navigator.share({ files })` aur `Open Direct Link` behavior (headless Chromium me `navigator.share` unavailable hone ke karan runtime UI fallback path verify kiya gaya).
 - next: user AI Studio preview me ek clip render karke `Save Video`, `Share / Save to Phone`, ya `Open Direct Link` tap karke Android phone me download verify karein.
+
+### [2026-12-03 23:55 IST] Gemini — EPIPE Crash Fix, Full-Page AI Video Editor, Spatial Photo Framing & Double AI Chat ("Scratch Script Architect")
+- Kya kiya:
+  1. **FFmpeg `write EPIPE` & Socket Crash Fix (`src/server/cloudRenderer.ts`, `server.ts`)**: `writeBufferSafe()` backpressure + stream close/EPIPE guard banaya, `ffmpeg.stdin`/`stdout`/`stderr` error listeners attach kiye, `pipeExited` tracking aur `/api/export/download/:jobId` socket `EPIPE` guards lagaye taaki cancelled/early-exit FFmpeg kabhi Node server crash na kare.
+  2. **Zero-Hallucination Spatial Photo Framing (`src/types/studio.ts`, `src/engine/canvasRenderer.ts`, `src/components/SceneInspector.tsx`, `src/utils/aiDirectorHelpers.ts`, `server.ts`)**: `imageOffsetX`, `imageOffsetY`, `imageZoom`, `mediaSide`, `captionOffsetY` ko renderer, Visual tab sliders, aur `/api/storyboard/chat-edit` me end-to-end wire kiya. `verifyDirectorResponse()` server pe actual diff verify karta hai aur zero-diff no-op hallucinated `update_scene` replies block karta hai.
+  3. **Full-Page AI Video Editor Workspace (`src/components/AiStudioWorkspace.tsx`, `src/components/StudioCanvasPreview.tsx`, `src/App.tsx`)**: Manual Studio ke saath **`Full-Page AI Chat`** toggle joda — upar compact scene switcher + `Undo`/`Chat (N)`, beech me dominant live video preview (~65–72% screen), compact middle AI response box (`Update Voice`), aur neeche pinned chat bar + quick chips (`Photo thoda neeche karo`, `Zoom out karo`, `Points add karo`, `Verify facts`, `Dusri photo lagao`).
+  4. **Second AI Chat — Scratch Script & Scene Architect (`src/components/ScriptArchitectChat.tsx`, `src/components/CreateProjectPanel.tsx`, `POST /api/storyboard/chat-create`)**: `1 Create` me 3rd tab **`AI Script & Scene Chat`** joda jahan user scratch se script likhwa ke scene layout/narration/photos decide kar sakta hai aur live **Decided Scene Plan** dekhte hue **`Build Video in Studio`** dabakar seedha Studio me project open kar sakta hai. Hinglish prompt queries ko `/api/media/search-photo` me `extractResearchQueries()` se clean kiya.
+- verified:
+  - `npx --yes tsx --test src/utils/aiDirectorHelpers.test.ts src/server/cloudRenderer.test.ts`: 10/10 tests pass (incl. `writeBufferSafe` EPIPE simulation + `verifyDirectorResponse` hallucination filter + spatial clamping + blueprint draft normalizer).
+  - `vite build` (`compile_applet`) aur `tsc --noEmit` (`lint_applet`) pass (`0 errors`).
+  - Live API checks: `POST /api/storyboard/chat-edit` (`"photo thoda neeche kar do aur zoom 0.85 kar do"` -> `200`, `imageOffsetY: 15`, `imageZoom: 0.85`), `POST /api/storyboard/chat-create` (`200`), `/api/media/search-photo` Hinglish query distillation (`200`).
+  - Headless Chromium (`playwright-cli`) Desktop (`1440x900`) & Mobile (`390x844`): Split Studio Visual tab sliders, Full-Page AI Chat live `"Photo thoda neeche karo"` edit (visible photo shift + `Undo (1)`), responsive mobile layout, aur Scratch Script Architect draft -> `Build Video in Studio` -> 6-scene Studio load with auto Parliament photo visually verified.
+- unverified:
+  - Live voice dictation (`Bolke Edit` / `Speak`) via Web Speech API on physical Android Chrome.
+- next: user `2 Studio -> Full-Page AI Chat` aur `1 Create -> AI Script & Scene Chat` try karke feedback dein.
+

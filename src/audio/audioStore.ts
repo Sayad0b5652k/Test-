@@ -26,9 +26,15 @@ export interface StoredSceneImage {
   key: string;
   projectId: string;
   sceneId: string;
-  imageDataUrl: string;
+  imageDataUrl?: string;
   imageCredit?: string;
   imageSourceUrl?: string;
+  backdropImageDataUrl?: string;
+  backdropImageCredit?: string;
+  backdropImageSourceUrl?: string;
+  secondaryImageDataUrl?: string;
+  secondaryImageCredit?: string;
+  secondaryImageSourceUrl?: string;
   savedAt: number;
 }
 
@@ -138,6 +144,37 @@ export async function pruneAudioExcept(projectId: string): Promise<void> {
   }
 }
 
+export async function saveSceneImageLayers(
+  projectId: string,
+  sceneId: string,
+  patch: Partial<Omit<StoredSceneImage, 'key' | 'projectId' | 'sceneId' | 'savedAt'>>
+): Promise<void> {
+  const hasAny =
+    patch.imageDataUrl ||
+    patch.backdropImageDataUrl ||
+    patch.secondaryImageDataUrl;
+  if (!hasAny) return;
+  try {
+    const db = await openDb();
+    const key = makeKey(projectId, sceneId);
+    const tx = db.transaction(IMAGES_STORE, 'readwrite');
+    const store = tx.objectStore(IMAGES_STORE);
+    const existing = await requestToPromise(store.get(key) as IDBRequest<StoredSceneImage | undefined>);
+    const record: StoredSceneImage = {
+      ...(existing || {}),
+      key,
+      projectId,
+      sceneId,
+      ...patch,
+      savedAt: Date.now(),
+    };
+    await requestToPromise(store.put(record));
+    db.close();
+  } catch {
+    // ignore quota error
+  }
+}
+
 export async function saveSceneImage(
   projectId: string,
   sceneId: string,
@@ -146,23 +183,11 @@ export async function saveSceneImage(
   imageSourceUrl?: string
 ): Promise<void> {
   if (!imageDataUrl) return;
-  try {
-    const db = await openDb();
-    const record: StoredSceneImage = {
-      key: makeKey(projectId, sceneId),
-      projectId,
-      sceneId,
-      imageDataUrl,
-      imageCredit,
-      imageSourceUrl,
-      savedAt: Date.now(),
-    };
-    const tx = db.transaction(IMAGES_STORE, 'readwrite');
-    await requestToPromise(tx.objectStore(IMAGES_STORE).put(record));
-    db.close();
-  } catch {
-    // ignore quota error
-  }
+  await saveSceneImageLayers(projectId, sceneId, {
+    imageDataUrl,
+    imageCredit,
+    imageSourceUrl,
+  });
 }
 
 export async function loadProjectImages(projectId: string): Promise<StoredSceneImage[]> {

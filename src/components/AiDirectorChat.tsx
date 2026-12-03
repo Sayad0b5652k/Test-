@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   AiDirectorChatResponse,
+  AiDirectorChatTurn,
   AiDirectorOperation,
   SceneAudioAsset,
   StoryboardProject,
@@ -19,20 +20,13 @@ import {
 } from '../types/studio';
 import { isAiVoiceOutdated } from '../audio/voiceStudio';
 
-interface ChatTurn {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
-  summaries?: string[];
-  sourcesCount?: number;
-  editedSceneIds?: string[];
-  error?: boolean;
-}
-
 interface AiDirectorChatProps {
   project: StoryboardProject;
   selectedSceneIndex: number;
   audioAssets: Record<string, SceneAudioAsset>;
+  turns?: AiDirectorChatTurn[];
+  onTurnsChange?: React.Dispatch<React.SetStateAction<AiDirectorChatTurn[]>>;
+  onExpandFullView?: () => void;
   onApplyDirectorResult: (
     result: AiDirectorChatResponse
   ) => Promise<{
@@ -71,6 +65,9 @@ export const AiDirectorChat: React.FC<AiDirectorChatProps> = ({
   project,
   selectedSceneIndex,
   audioAssets,
+  turns: controlledTurns,
+  onTurnsChange,
+  onExpandFullView,
   onApplyDirectorResult,
   onRevoiceScenes,
   canUndo,
@@ -78,7 +75,9 @@ export const AiDirectorChat: React.FC<AiDirectorChatProps> = ({
   onUndo,
   ttsBusySceneId,
 }) => {
-  const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [localTurns, setLocalTurns] = useState<AiDirectorChatTurn[]>([]);
+  const turns = controlledTurns ?? localTurns;
+  const setTurns = onTurnsChange ?? setLocalTurns;
   const [draft, setDraft] = useState('');
   const [verifyFacts, setVerifyFacts] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -171,6 +170,8 @@ export const AiDirectorChat: React.FC<AiDirectorChatProps> = ({
           visualType: sc.visualType,
           visualData: sc.visualData,
           hasImage: Boolean(sc.imageDataUrl),
+          hasBackdropImage: Boolean(sc.backdropImageDataUrl),
+          hasSecondaryImage: Boolean(sc.secondaryImageDataUrl),
         })),
       };
 
@@ -250,8 +251,8 @@ export const AiDirectorChat: React.FC<AiDirectorChatProps> = ({
       prompt: `Scene ${selectedSceneIndex + 1} ko engaging India Map, Flowchart, ya Bar Chart me convert karo agar data suit kare.`,
     },
     {
-      label: 'Photo Backdrop',
-      prompt: `Scene ${selectedSceneIndex + 1} ke topic ke hisaab se best real photo lagao aur full-bleed photo backdrop set karo.`,
+      label: 'Backdrop + 2nd Photo',
+      prompt: `Scene ${selectedSceneIndex + 1} ke background me subtle real backdrop photo lagao aur foreground me doosra contrasting photo bhi jodo.`,
     },
   ];
 
@@ -266,7 +267,7 @@ export const AiDirectorChat: React.FC<AiDirectorChatProps> = ({
 
   return (
     <div className="flex flex-col gap-3">
-      {/* Focused Scene Context & Undo Bar */}
+      {/* Focused Scene Context & Undo / Fullscreen Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200/90 bg-panel px-3 py-2">
         <div className="min-w-0">
           <p className="text-[11px] font-semibold text-accent">
@@ -277,17 +278,28 @@ export const AiDirectorChat: React.FC<AiDirectorChatProps> = ({
           </p>
         </div>
 
-        {canUndo && (
-          <button
-            type="button"
-            onClick={onUndo}
-            disabled={busy}
-            className="flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
-          >
-            <RotateCcw className="h-3 w-3" />
-            Undo ({undoCount})
-          </button>
-        )}
+        <div className="flex items-center gap-1.5">
+          {onExpandFullView && (
+            <button
+              type="button"
+              onClick={onExpandFullView}
+              className="rounded-md bg-accent px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-accent-hover whitespace-nowrap shrink-0"
+            >
+              Full Video AI Mode
+            </button>
+          )}
+          {canUndo && (
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={busy}
+              className="flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Undo ({undoCount})
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Conversation History */}

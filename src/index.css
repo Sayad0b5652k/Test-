@@ -120,6 +120,14 @@ input[type="range"].studio-slider::-webkit-slider-thumb {
   background: rgba(24, 24, 27, 0.28);
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Tactile action button + gentle entrance (both respect reduced motion) */
 .btn-action {
   background: var(--a2);

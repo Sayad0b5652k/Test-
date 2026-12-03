@@ -6,7 +6,7 @@ export type ExportResolution = '720p' | '1080p' | '2160p';
 export type VideoLengthPreset = 'short' | 'medium' | 'long';
 export type ContentNiche = 'political' | 'study';
 export type ScriptLanguage = 'hinglish' | 'hindi' | 'english';
-export type InputMode = 'topic' | 'script';
+export type InputMode = 'topic' | 'script' | 'architect';
 
 export type SceneVisualType =
   | 'hook_title'
@@ -65,9 +65,20 @@ export interface FlowchartStep {
   tone?: 'neutral' | 'accent' | 'alert';
 }
 
+export type MediaSidePlacement = 'left' | 'right' | 'top' | 'bottom';
+
 export interface SceneVisualData {
-  // Composition variety (Dhruv Rathee / Nitish Rajput full-bleed photo backdrop vs editorial card)
+  // Composition variety (full-bleed backdrop photo behind maps, charts, quotes, comparisons, or cards)
   backdropMode?: SceneBackdropMode;
+  backdropQuery?: string;
+  backdropOpacity?: number;
+
+  // Spatial photo & subtitle framing controls (-45..45%, 0.65..2.0 zoom, side placement)
+  imageOffsetX?: number;
+  imageOffsetY?: number;
+  imageZoom?: number;
+  mediaSide?: MediaSidePlacement;
+  captionOffsetY?: number;
 
   // hook_title
   headline?: string;
@@ -82,9 +93,10 @@ export interface SceneVisualData {
   publicationName?: string;
   publicationDate?: string;
 
-  // split_dossier & multi-beat points (supported across layouts)
+  // split_dossier & dual-image multi-beat points (supported across layouts)
   bulletPoints?: string[];
   imageQuery?: string;
+  secondaryImageQuery?: string;
 
   // bar_chart
   chartTitle?: string;
@@ -130,11 +142,19 @@ export interface StoryboardScene {
   sourceCitation?: string;
   visualType: SceneVisualType;
   visualData: SceneVisualData;
-  /** Same-origin base64 data URL (uploaded news clipping, Wikimedia/Openverse photo, or Cloudflare AI image) */
+  /** Primary focal image (foreground card / primary photo / left comparison photo / map inset photo) */
   imageDataUrl?: string;
   imageCredit?: string;
-  /** Page where the photo came from (Wikimedia Commons / Openverse source link), for the credits list */
+  /** Page where the photo came from (Wikimedia Commons / Openverse / Pexels source link), for credits */
   imageSourceUrl?: string;
+  /** Dedicated atmospheric backdrop image rendered subtly behind maps, charts, comparisons, quotes, or dossiers */
+  backdropImageDataUrl?: string;
+  backdropImageCredit?: string;
+  backdropImageSourceUrl?: string;
+  /** Optional second foreground image (e.g. comparison right-side subject or dual B-roll panel) */
+  secondaryImageDataUrl?: string;
+  secondaryImageCredit?: string;
+  secondaryImageSourceUrl?: string;
 }
 
 export interface ViralHookOption {
@@ -165,6 +185,7 @@ export interface StoryboardProject {
   visualTheme?: VisualThemePreset;
   aspectRatio: AspectRatio;
   language: ScriptLanguage;
+  recommendedVoice?: TtsVoiceName;
   viralHooks: ViralHookOption[];
   thumbnail: ThumbnailBlueprint;
   policyGuide: PolicyComplianceGuide;
@@ -223,7 +244,11 @@ export interface AiDirectorOperation {
   sceneIndex?: number;
   summary?: string;
   fetchNewPhoto?: boolean;
+  fetchBackdropPhoto?: boolean;
+  fetchSecondaryPhoto?: boolean;
   generateAiImagePrompt?: string;
+  generateBackdropAiPrompt?: string;
+  generateSecondaryAiPrompt?: string;
   normalizedScene?: StoryboardScene;
   visualTheme?: VisualThemePreset;
   visualStyle?: VisualStyle;
@@ -236,3 +261,91 @@ export interface AiDirectorChatResponse {
   researchedSources: { title: string; source: string }[];
 }
 
+export interface AiDirectorChatTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  summaries?: string[];
+  sourcesCount?: number;
+  editedSceneIds?: string[];
+  error?: boolean;
+}
+
+export interface ScriptBlueprintScene {
+  sceneNumber: number;
+  chapterTitle: string;
+  visualType: SceneVisualType;
+  narration: string;
+  bulletPoints: string[];
+  imageQuery: string;
+  backdropQuery?: string;
+  secondaryImageQuery?: string;
+  sourceCitation?: string;
+}
+
+export interface ScriptBlueprint {
+  title: string;
+  topic: string;
+  recommendedVoice?: TtsVoiceName;
+  scenes: ScriptBlueprintScene[];
+}
+
+export interface ArchitectChatResponse {
+  assistantReply: string;
+  blueprint: ScriptBlueprint | null;
+  readyToBuild: boolean;
+  shouldFinalizeBuild?: boolean;
+  finalProject?: StoryboardProject;
+  researchedSources: { title: string; source: string }[];
+}
+
+export interface AutoProduceOutlineScene {
+  sceneNumber: number;
+  chapterTitle: string;
+  purpose: string;
+  visualType: SceneVisualType;
+  keyFactsToCover: string[];
+  backdropQuery?: string;
+  imageQuery: string;
+  secondaryImageQuery?: string;
+}
+
+export interface AutoProduceSceneAudioPayload {
+  audioBase64: string;
+  mimeType: string;
+  voiceName: TtsVoiceName;
+}
+
+export type AutoProduceStreamEvent =
+  | {
+      type: 'status';
+      stage: 'research' | 'outline' | 'scene' | 'done';
+      message: string;
+      percent: number;
+    }
+  | {
+      type: 'research_complete';
+      sources: { title: string; source: string }[];
+      summaryPreview: string;
+    }
+  | {
+      type: 'outline_complete';
+      projectShell: Omit<StoryboardProject, 'scenes'> & { totalScenes: number };
+      outlineScenes: AutoProduceOutlineScene[];
+    }
+  | {
+      type: 'scene_complete';
+      sceneIndex: number;
+      totalScenes: number;
+      scene: StoryboardScene;
+      audio?: AutoProduceSceneAudioPayload;
+      percent: number;
+    }
+  | {
+      type: 'complete';
+      project: StoryboardProject;
+    }
+  | {
+      type: 'error';
+      error: string;
+    };

@@ -68,7 +68,11 @@ export function getCachedImage(
 
 export async function preloadSceneImages(scenes: StoryboardScene[]): Promise<void> {
   const urls = Array.from(
-    new Set(scenes.map((s) => s.imageDataUrl).filter((u): u is string => Boolean(u)))
+    new Set(
+      scenes
+        .flatMap((s) => [s.imageDataUrl, s.backdropImageDataUrl, s.secondaryImageDataUrl])
+        .filter((u): u is string => Boolean(u))
+    )
   );
   await Promise.all(
     urls.map(
@@ -176,6 +180,12 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+interface ImageFramingOptions {
+  offsetX?: number;
+  offsetY?: number;
+  zoom?: number;
+}
+
 function drawCoverImage(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement | DecodedRasterImage,
@@ -185,7 +195,8 @@ function drawCoverImage(
   h: number,
   radius: number,
   zoomProgress = 0,
-  biasTopForPortraits = true
+  biasTopForPortraits = true,
+  framing?: ImageFramingOptions
 ) {
   ctx.save();
   if (radius > 0) {
@@ -202,6 +213,10 @@ function drawCoverImage(
   const imgRatio = natW / natH;
   const boxRatio = w / Math.max(1, h);
 
+  const offX = Math.max(-45, Math.min(45, Number(framing?.offsetX) || 0));
+  const offY = Math.max(-45, Math.min(45, Number(framing?.offsetY) || 0));
+  const userZoom = Math.max(0.65, Math.min(2.0, Number(framing?.zoom) || 1));
+
   // If a tall portrait sits inside a wider frame, avoid slicing off face/head by using a soft backdrop + clean uncropped contain
   const isPortraitInWideFrame = biasTopForPortraits && imgRatio < boxRatio * 0.78;
   if (isPortraitInWideFrame) {
@@ -213,12 +228,26 @@ function drawCoverImage(
     ctx.fillStyle = 'rgba(10, 12, 18, 0.45)';
     ctx.fillRect(x, y, w, h);
 
-    const zoom = 1 + easeInOutQuad(zoomProgress) * 0.03;
+    const zoom = (1 + easeInOutQuad(zoomProgress) * 0.03) * userZoom;
     const fitH = h * zoom;
     const fitW = fitH * imgRatio;
-    ctx.drawImage(img as CanvasImageSource, x + (w - fitW) / 2, y + (h - fitH) * 0.15, fitW, fitH);
+    const shiftX = (offX / 100) * w * 0.8;
+    const shiftY = (offY / 100) * h * 0.8;
+    ctx.drawImage(
+      img as CanvasImageSource,
+      x + (w - fitW) / 2 + shiftX,
+      y + (h - fitH) * 0.15 + shiftY,
+      fitW,
+      fitH
+    );
     ctx.restore();
     return;
+  }
+
+  // Subtle dark mat when user zooms out or shifts image cleanly inside card
+  if (userZoom < 0.99 || offX !== 0 || offY !== 0) {
+    ctx.fillStyle = 'rgba(12, 15, 22, 0.55)';
+    ctx.fillRect(x, y, w, h);
   }
 
   let drawW = w;
@@ -231,14 +260,16 @@ function drawCoverImage(
     drawH = w / imgRatio;
   }
   const zoomMax = biasTopForPortraits ? 0.035 : 0.07;
-  const zoom = 1 + easeInOutQuad(zoomProgress) * zoomMax;
+  const zoom = (1 + easeInOutQuad(zoomProgress) * zoomMax) * userZoom;
   drawW *= zoom;
   drawH *= zoom;
   const panShift = (easeInOutQuad(zoomProgress) - 0.5) * Math.min(14, w * 0.024);
-  const dx = x + (w - drawW) / 2 + panShift;
+  const userShiftX = (offX / 100) * w * 0.8;
+  const userShiftY = (offY / 100) * h * 0.8;
+  const dx = x + (w - drawW) / 2 + panShift + userShiftX;
   // Bias vertical crop near the top (0.08) so portrait heads/turbans never clip
   const verticalFactor = biasTopForPortraits && drawH > h + 2 ? 0.08 : 0.5;
-  const dy = y + (h - drawH) * verticalFactor;
+  const dy = y + (h - drawH) * verticalFactor + userShiftY;
 
   ctx.drawImage(img as CanvasImageSource, dx, dy, drawW, drawH);
   ctx.restore();
@@ -478,10 +509,19 @@ export function renderSceneFrame(
   const vData = scene.visualData || {};
   const bullets = vData.bulletPoints || [];
   const attachedImg = getCachedImage(scene.imageDataUrl, preloadedImages);
-  const isPhotoBackdrop =
+  const backdropImg = getCachedImage(scene.backdropImageDataUrl, preloadedImages);
+  const secondaryImg = getCachedImage(scene.secondaryImageDataUrl, preloadedImages);
+
+  const isLegacyPhotoBackdrop =
+    !backdropImg &&
     Boolean(attachedImg) &&
     vData.backdropMode === 'photo_backdrop' &&
     ['hook_title', 'highlighter_quote', 'news_clipping', 'split_dossier'].includes(vType);
+
+  const activeBackdropImg = backdropImg || (isLegacyPhotoBackdrop ? attachedImg : null);
+  const hasAnyBackdrop = Boolean(activeBackdropImg);
+  // Only hide foreground attachedImg when attachedImg itself IS being used as the legacy full-bleed backdrop
+  const hidePrimaryForeground = isLegacyPhotoBackdrop && !backdropImg;
 
   // Anti-repetitive editorial color themes (each video / style feels distinct while maintaining AAA contrast)
   const themeMap: Record<
@@ -545,7 +585,7 @@ export function renderSceneFrame(
   };
   const palette = themeMap[visualTheme] || themeMap.obsidian;
 
-  const effectiveDoc = isDoc || isPhotoBackdrop;
+  const effectiveDoc = isDoc || hasAnyBackdrop;
   const bg = effectiveDoc ? palette.docBg : palette.wbBg;
   const gridColor = effectiveDoc ? 'rgba(255, 255, 255, 0.045)' : 'rgba(24, 24, 27, 0.06)';
   const inkPrimary = effectiveDoc ? '#F8FAFC' : '#18181B';
@@ -563,16 +603,45 @@ export function renderSceneFrame(
   const width = logicalW;
   const height = logicalH;
 
-  // 1. Background: Full-Bleed Dhruv/Nitish Photo Backdrop OR Varied Editorial Texture
+  // 1. Background: Dedicated Multi-Layer Backdrop OR Legacy Full-Bleed Photo OR Varied Editorial Texture
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, width, height);
 
-  if (isPhotoBackdrop && attachedImg) {
-    drawCoverImage(ctx, attachedImg, 0, 0, width, height, 0, progress, true);
+  const imgFraming: ImageFramingOptions = {
+    offsetX: vData.imageOffsetX,
+    offsetY: vData.imageOffsetY,
+    zoom: vData.imageZoom,
+  };
+
+  if (activeBackdropImg) {
+    drawCoverImage(
+      ctx,
+      activeBackdropImg,
+      0,
+      0,
+      width,
+      height,
+      0,
+      progress,
+      true,
+      backdropImg ? undefined : imgFraming
+    );
+    const isDataHeavyLayout = [
+      'india_map',
+      'bar_chart',
+      'comparison',
+      'timeline',
+      'flowchart',
+      'vector_sketch',
+    ].includes(vType);
+    const baseVis = Math.max(0.15, Math.min(0.6, Number(vData.backdropOpacity) || (isDataHeavyLayout ? 0.24 : 0.42)));
+    const topAlpha = isDataHeavyLayout ? Math.max(0.76, 1 - baseVis * 0.65) : 0.72;
+    const midAlpha = isDataHeavyLayout ? Math.max(0.68, 1 - baseVis * 0.8) : Math.max(0.45, 0.88 - baseVis);
+    const botAlpha = isDataHeavyLayout ? 0.89 : 0.85;
     const scrimGrad = ctx.createLinearGradient(0, 0, 0, height);
-    scrimGrad.addColorStop(0, 'rgba(10, 12, 18, 0.74)');
-    scrimGrad.addColorStop(0.45, 'rgba(10, 12, 18, 0.56)');
-    scrimGrad.addColorStop(1, 'rgba(10, 12, 18, 0.86)');
+    scrimGrad.addColorStop(0, `rgba(10, 12, 18, ${topAlpha.toFixed(2)})`);
+    scrimGrad.addColorStop(0.45, `rgba(10, 12, 18, ${midAlpha.toFixed(2)})`);
+    scrimGrad.addColorStop(1, `rgba(10, 12, 18, ${botAlpha.toFixed(2)})`);
     ctx.fillStyle = scrimGrad;
     ctx.fillRect(0, 0, width, height);
   } else {
@@ -727,7 +796,7 @@ export function renderSceneFrame(
     ctx.rotate(isDoc ? -0.012 * enter : 0);
     ctx.translate(-(cardX + cardW / 2), -(cardY + cardH / 2));
 
-    if (!isDoc && rc) {
+    if (!effectiveDoc && rc) {
       rc.rectangle(cardX, cardY, cardW, cardH, {
         seed: sceneSeed + 1,
         roughness: 1.2,
@@ -761,14 +830,14 @@ export function renderSceneFrame(
       ctx.fill();
 
       ctx.fillStyle = cardBg;
-      ctx.strokeStyle = isDoc ? 'rgba(0,0,0,0.1)' : '#18181B';
-      ctx.lineWidth = isDoc ? 1.5 : 2;
+      ctx.strokeStyle = effectiveDoc ? 'rgba(0,0,0,0.1)' : '#18181B';
+      ctx.lineWidth = effectiveDoc ? 1.5 : 2;
       drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 8);
       ctx.fill();
       ctx.stroke();
 
       // Masthead inside clipping
-      ctx.fillStyle = isDoc ? '#18181B' : '#1E3A8A';
+      ctx.fillStyle = effectiveDoc ? '#18181B' : '#1E3A8A';
       ctx.fillRect(cardX + 28, cardY + 24, cardW - 56, 2);
       ctx.font = `700 12px "JetBrains Mono", monospace`;
       ctx.fillStyle = '#57534E';
@@ -781,9 +850,9 @@ export function renderSceneFrame(
     }
 
     let textStartY = cardY + 90;
-    if (attachedImg && !isPhotoBackdrop) {
+    if (attachedImg && !hidePrimaryForeground) {
       const imgH = Math.min(130, cardH * 0.34);
-      drawCoverImage(ctx, attachedImg, cardX + 28, cardY + 68, cardW - 56, imgH, 6, progress);
+      drawCoverImage(ctx, attachedImg, cardX + 28, cardY + 68, cardW - 56, imgH, 6, progress, true, imgFraming);
       textStartY = cardY + 68 + imgH + 34;
     }
 
@@ -854,11 +923,12 @@ export function renderSceneFrame(
     const headline = vData.headline || scene.chapterTitle;
     const enter = easeOutCubic(progress / 0.2);
 
-    if (isPhotoBackdrop) {
+    if (hidePrimaryForeground) {
       // Full-bleed portrait/editorial backdrop mode (Dhruv Rathee / Nitish Rajput style)
       const textX = padX;
       const textY = stageTop + (isVertical ? 56 : 46);
-      const textW = isVertical ? contentWidth : Math.min(contentWidth * 0.78, 880);
+      const hasInsetSecond = Boolean(secondaryImg) && !isVertical;
+      const textW = isVertical ? contentWidth : hasInsetSecond ? contentWidth * 0.62 : Math.min(contentWidth * 0.78, 880);
 
       ctx.save();
       ctx.globalAlpha = enter;
@@ -883,13 +953,41 @@ export function renderSceneFrame(
         undefined,
         sceneSeed + 30
       );
-    } else {
-      const mediaW = isVertical ? contentWidth : contentWidth * 0.48;
-      const mediaH = isVertical ? stageHeight * 0.44 : stageHeight - 28;
-      const mediaX = padX;
-      const mediaY = stageTop + 8;
 
-      // Left / Top Media Frame
+      if (hasInsetSecond && secondaryImg) {
+        const insetW = contentWidth * 0.34;
+        const insetH = Math.min(280, stageHeight * 0.62);
+        const insetX = width - padX - insetW;
+        const insetY = stageTop + 26;
+        ctx.save();
+        ctx.globalAlpha = enter;
+        ctx.fillStyle = 'rgba(15, 18, 26, 0.72)';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+        ctx.lineWidth = 1.5;
+        drawRoundedRect(ctx, insetX, insetY, insetW, insetH, 10);
+        ctx.fill();
+        ctx.stroke();
+        drawCoverImage(ctx, secondaryImg, insetX + 6, insetY + 6, insetW - 12, insetH - 34, 6, progress, true);
+        ctx.font = `500 11px "JetBrains Mono", monospace`;
+        ctx.fillStyle = inkMuted;
+        ctx.fillText((scene.secondaryImageCredit || vData.secondaryImageQuery || 'Reference').slice(0, 34), insetX + 10, insetY + insetH - 10);
+        ctx.restore();
+      }
+    } else {
+      const offY = Math.max(-45, Math.min(45, Number(vData.imageOffsetY) || 0));
+      const mediaOnRight = !isVertical && vData.mediaSide === 'right';
+      const mediaOnBottom = isVertical && vData.mediaSide === 'bottom';
+      const mediaW = isVertical ? contentWidth : contentWidth * 0.48;
+      const shiftSlack = !isVertical && offY > 0 ? Math.min(92, offY * 2.1) : 0;
+      const mediaH = isVertical
+        ? stageHeight * 0.44
+        : Math.max(220, stageHeight - 28 - shiftSlack);
+      const mediaX = mediaOnRight ? width - padX - mediaW : padX;
+      const mediaY = mediaOnBottom
+        ? stageBottom - mediaH - 8
+        : stageTop + 8 + shiftSlack;
+
+      // Left / Right / Top / Bottom Media Frame (Supports single OR dual foreground photos!)
       ctx.save();
       ctx.globalAlpha = enter;
       if (!effectiveDoc && rc) {
@@ -911,11 +1009,31 @@ export function renderSceneFrame(
         ctx.stroke();
       }
 
-      if (attachedImg) {
-        drawCoverImage(ctx, attachedImg, mediaX + 8, mediaY + 8, mediaW - 16, mediaH - 42, 6, progress, true);
+      if (attachedImg && secondaryImg) {
+        // Dual-image split panel inside media slot
+        if (isVertical) {
+          const gap = 8;
+          const halfW = (mediaW - 16 - gap) / 2;
+          const imgH = mediaH - 36;
+          drawCoverImage(ctx, attachedImg, mediaX + 8, mediaY + 8, halfW, imgH, 6, progress, true, imgFraming);
+          drawCoverImage(ctx, secondaryImg, mediaX + 8 + halfW + gap, mediaY + 8, halfW, imgH, 6, progress, true);
+        } else {
+          const gap = 8;
+          const topH = Math.round((mediaH - 42 - gap) * 0.56);
+          const botH = Math.max(60, mediaH - 42 - gap - topH);
+          drawCoverImage(ctx, attachedImg, mediaX + 8, mediaY + 8, mediaW - 16, topH, 6, progress, true, imgFraming);
+          drawCoverImage(ctx, secondaryImg, mediaX + 8, mediaY + 8 + topH + gap, mediaW - 16, botH, 6, progress, true);
+        }
+        ctx.font = `500 11px "JetBrains Mono", monospace`;
+        ctx.fillStyle = inkMuted;
+        const dualCredit = `${(vData.imageQuery || 'Visual 1').slice(0, 18)} + ${(vData.secondaryImageQuery || 'Visual 2').slice(0, 18)}`;
+        ctx.fillText(dualCredit, mediaX + 12, mediaY + mediaH - 11);
+      } else if (attachedImg || secondaryImg) {
+        const singleImg = attachedImg || secondaryImg!;
+        drawCoverImage(ctx, singleImg, mediaX + 8, mediaY + 8, mediaW - 16, mediaH - 42, 6, progress, true, imgFraming);
         ctx.font = `500 12px "JetBrains Mono", monospace`;
         ctx.fillStyle = inkMuted;
-        let creditText = scene.imageCredit || vData.imageQuery || 'Editorial Visual';
+        let creditText = (attachedImg ? scene.imageCredit : scene.secondaryImageCredit) || vData.imageQuery || 'Editorial Visual';
         const maxCreditW = mediaW - 28;
         if (ctx.measureText(creditText).width > maxCreditW) {
           while (creditText.length > 1 && ctx.measureText(creditText + '…').width > maxCreditW) {
@@ -967,10 +1085,15 @@ export function renderSceneFrame(
       }
       ctx.restore();
 
-      // Right / Bottom Locked Analytical Text Zone
-      const textX = isVertical ? padX : mediaX + mediaW + 38;
-      const textY = isVertical ? mediaY + mediaH + 34 : stageTop + 24;
-      const textW = isVertical ? contentWidth : width - textX - padX;
+      // Complementary Locked Analytical Text Zone
+      const textX = isVertical ? padX : mediaOnRight ? padX : mediaX + mediaW + 38;
+      const textY = isVertical
+        ? mediaOnBottom
+          ? stageTop + 20
+          : mediaY + mediaH + 34
+        : stageTop + 24;
+      const textW = isVertical ? contentWidth : mediaOnRight ? mediaX - padX - 38 : width - textX - padX;
+      const textMaxBottom = mediaOnBottom ? mediaY - 18 : stageBottom - 16;
 
       ctx.save();
       ctx.globalAlpha = enter;
@@ -987,7 +1110,7 @@ export function renderSceneFrame(
         textX,
         bulletsStartY,
         textW,
-        stageBottom - 16,
+        textMaxBottom,
         progress,
         effectiveDoc,
         inkPrimary,
@@ -1022,7 +1145,7 @@ export function renderSceneFrame(
       ctx.scale(popScale, popScale);
       ctx.translate(-(bx + badgeW / 2), -(by + badgeH / 2));
 
-      if (!isDoc && rc) {
+      if (!effectiveDoc && rc) {
         rc.rectangle(bx, by, badgeW, badgeH, {
           seed: sceneSeed + 41,
           roughness: 1.25,
@@ -1041,8 +1164,8 @@ export function renderSceneFrame(
           hachureGap: 6,
         });
       } else {
-        ctx.fillStyle = isDoc ? '#1E2430' : '#FFFFFF';
-        ctx.strokeStyle = isDoc ? 'rgba(245, 158, 11, 0.45)' : '#1D4ED8';
+        ctx.fillStyle = effectiveDoc ? '#1E2430' : '#FFFFFF';
+        ctx.strokeStyle = effectiveDoc ? 'rgba(245, 158, 11, 0.45)' : '#1D4ED8';
         ctx.lineWidth = 2;
         drawRoundedRect(ctx, bx, by, badgeW, badgeH, 12);
         ctx.fill();
@@ -1064,19 +1187,42 @@ export function renderSceneFrame(
       ctx.restore();
     }
 
+    const hookOffY = Math.max(-45, Math.min(45, Number(vData.imageOffsetY) || 0));
+    const hookMediaRight = !isVertical && vData.mediaSide === 'right';
     let verticalImgBottom = 0;
-    if (!statNumber && attachedImg && !isPhotoBackdrop && isVertical) {
+    if (!statNumber && attachedImg && !hidePrimaryForeground && isVertical) {
       const bannerH = Math.min(210, stageHeight * 0.25);
-      drawCoverImage(ctx, attachedImg, padX, stageTop + 6, contentWidth, bannerH, 10, progress, true);
-      verticalImgBottom = stageTop + 6 + bannerH + 22;
-    } else if (!statNumber && attachedImg && !isPhotoBackdrop && !isVertical) {
+      const bannerY = Math.max(stageTop, stageTop + 6 + (hookOffY / 45) * 40);
+      if (secondaryImg) {
+        const halfW = (contentWidth - 10) / 2;
+        drawCoverImage(ctx, attachedImg, padX, bannerY, halfW, bannerH, 10, progress, true, imgFraming);
+        drawCoverImage(ctx, secondaryImg, padX + halfW + 10, bannerY, halfW, bannerH, 10, progress, true);
+      } else {
+        drawCoverImage(ctx, attachedImg, padX, bannerY, contentWidth, bannerH, 10, progress, true, imgFraming);
+      }
+      verticalImgBottom = bannerY + bannerH + 22;
+    } else if (!statNumber && attachedImg && !hidePrimaryForeground && !isVertical) {
       const imgW = contentWidth * 0.34;
-      drawCoverImage(ctx, attachedImg, padX, stageTop + 14, imgW, stageHeight * 0.56, 10, progress, true);
+      const imgH = stageHeight * (secondaryImg ? 0.42 : 0.56);
+      const slackY = Math.max(0, stageHeight - imgH - 22);
+      const imgY = Math.max(
+        stageTop + 4,
+        Math.min(stageBottom - imgH - 8, stageTop + 14 + (hookOffY / 45) * slackY)
+      );
+      const imgX = hookMediaRight ? width - padX - imgW : padX;
+      drawCoverImage(ctx, attachedImg, imgX, imgY, imgW, imgH, 10, progress, true, imgFraming);
+      if (secondaryImg) {
+        const secY = imgY + imgH + 12;
+        const secH = Math.min(imgH * 0.72, Math.max(80, stageBottom - secY - 12));
+        if (secH >= 75) {
+          drawCoverImage(ctx, secondaryImg, imgX, secY, imgW, secH, 10, progress, true);
+        }
+      }
     }
 
-    const hasLeftCard = Boolean(statNumber) || (Boolean(attachedImg) && !isPhotoBackdrop && !isVertical);
-    const textX = hasLeftCard && !isVertical ? padX + contentWidth * 0.34 + 44 : padX;
-    const textMaxW = hasLeftCard && !isVertical ? width - textX - padX : contentWidth;
+    const hasSideCard = Boolean(statNumber) || (Boolean(attachedImg) && !hidePrimaryForeground && !isVertical);
+    const textX = hasSideCard && !isVertical && !hookMediaRight ? padX + contentWidth * 0.34 + 44 : padX;
+    const textMaxW = hasSideCard && !isVertical ? contentWidth - contentWidth * 0.34 - 44 : contentWidth;
     const textStartY =
       statNumber && isVertical
         ? stageTop + 178
@@ -1157,7 +1303,7 @@ export function renderSceneFrame(
     ctx.rotate(isDoc ? -0.014 * enter : 0);
     ctx.translate(-(cardX + cardW / 2), -(cardY + cardH / 2));
 
-    if (!isDoc && rc) {
+    if (!effectiveDoc && rc) {
       rc.rectangle(cardX, cardY, cardW, cardH, {
         seed: sceneSeed + 60,
         roughness: 1.2,
@@ -1179,13 +1325,13 @@ export function renderSceneFrame(
       ctx.fill();
 
       ctx.fillStyle = cardBg;
-      ctx.strokeStyle = isDoc ? 'rgba(0,0,0,0.08)' : '#D4D4D8';
+      ctx.strokeStyle = effectiveDoc ? 'rgba(0,0,0,0.08)' : '#D4D4D8';
       ctx.lineWidth = 1.5;
       drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 10);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = isDoc ? '#E7E2D8' : '#F4F4F5';
+      ctx.fillStyle = effectiveDoc ? '#E7E2D8' : '#F4F4F5';
       ctx.fillRect(cardX + 32, cardY + 30, 86, 6);
       ctx.fillRect(cardX + 128, cardY + 30, 44, 6);
     }
@@ -1209,7 +1355,7 @@ export function renderSceneFrame(
         const sweepW = lineW * hlProgress;
         ctx.fillStyle = 'rgba(250, 204, 21, 0.52)';
         ctx.fillRect(cardX + 34, ly - 24, sweepW + 6, 30);
-        if (!isDoc && hlProgress > 0.05 && hlProgress < 0.96) {
+        if (!effectiveDoc && hlProgress > 0.05 && hlProgress < 0.96) {
           activePenTip = { x: cardX + 36 + sweepW, y: ly - 6 };
         }
       }
@@ -1237,7 +1383,7 @@ export function renderSceneFrame(
         bw,
         stageBottom - 16,
         progress,
-        isDoc,
+        effectiveDoc,
         inkPrimary,
         accentColor,
         isVertical ? 19 : 18,
@@ -1275,7 +1421,7 @@ export function renderSceneFrame(
       (isVertical && bullets.length > 0 ? stageHeight * 0.42 : stageHeight - 130) - titleExtraOffset;
     const chartW = hasSideNotes ? contentWidth * 0.56 : contentWidth;
 
-    if (!isDoc && rc) {
+    if (!effectiveDoc && rc) {
       rc.line(padX, chartTop + chartH, padX + chartW, chartTop + chartH, {
         seed: sceneSeed + 80,
         roughness: 1.0,
@@ -1283,7 +1429,7 @@ export function renderSceneFrame(
         strokeWidth: 2,
       });
     } else {
-      ctx.strokeStyle = isDoc ? 'rgba(255,255,255,0.18)' : 'rgba(24,24,27,0.2)';
+      ctx.strokeStyle = effectiveDoc ? 'rgba(255,255,255,0.18)' : 'rgba(24,24,27,0.2)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(padX, chartTop + chartH);
@@ -1304,7 +1450,7 @@ export function renderSceneFrame(
       const bx = startX + i * (barW + gap);
       const by = chartTop + chartH - curH;
 
-      if (!isDoc && rc && curH > 4) {
+      if (!effectiveDoc && rc && curH > 4) {
         rc.rectangle(bx, by, barW, curH, {
           seed: sceneSeed + 82 + i * 7,
           roughness: 1.1,
@@ -1318,11 +1464,11 @@ export function renderSceneFrame(
           hachureGap: bar.highlight ? 6 : 8,
         });
       } else {
-        ctx.fillStyle = bar.highlight ? accentColor : isDoc ? '#334155' : '#CBD5E1';
+        ctx.fillStyle = bar.highlight ? accentColor : effectiveDoc ? '#334155' : '#CBD5E1';
         drawRoundedRect(ctx, bx, by, barW, curH, 6);
         ctx.fill();
 
-        if (!isDoc) {
+        if (!effectiveDoc) {
           ctx.strokeStyle = '#18181B';
           ctx.lineWidth = 1.5;
           ctx.stroke();
@@ -1343,7 +1489,7 @@ export function renderSceneFrame(
       });
       ctx.textAlign = 'left';
 
-      if (!isDoc && stagger > 0.05 && stagger < 0.95) {
+      if (!effectiveDoc && stagger > 0.05 && stagger < 0.95) {
         activePenTip = { x: bx + barW / 2, y: by };
       }
     });
@@ -1361,7 +1507,7 @@ export function renderSceneFrame(
         bw,
         stageBottom - 16,
         progress,
-        isDoc,
+        effectiveDoc,
         inkPrimary,
         accentColor,
         isVertical ? 18 : 18,
@@ -1397,7 +1543,7 @@ export function renderSceneFrame(
       const botSpine = stageTop + stageHeight - 38;
       const span = botSpine - topSpine;
 
-      if (!isDoc && rc && span * tlReveal > 4) {
+      if (!effectiveDoc && rc && span * tlReveal > 4) {
         rc.line(spineX, topSpine, spineX, topSpine + span * tlReveal, {
           seed: sceneSeed + 101,
           roughness: 1.1,
@@ -1413,7 +1559,7 @@ export function renderSceneFrame(
         ctx.stroke();
       }
 
-      if (!isDoc && tlReveal > 0.05 && tlReveal < 0.96) {
+      if (!effectiveDoc && tlReveal > 0.05 && tlReveal < 0.96) {
         activePenTip = { x: spineX, y: topSpine + span * tlReveal };
       }
 
@@ -1424,7 +1570,7 @@ export function renderSceneFrame(
 
         ctx.save();
         ctx.globalAlpha = nodeAlpha;
-        if (!isDoc && rc) {
+        if (!effectiveDoc && rc) {
           rc.circle(spineX, ny, 20, {
             seed: sceneSeed + 105 + idx,
             roughness: 1.2,
@@ -1457,14 +1603,14 @@ export function renderSceneFrame(
       const endX = width - padX - 36;
       const span = endX - startX;
 
-      ctx.strokeStyle = isDoc ? 'rgba(255,255,255,0.16)' : 'rgba(24,24,27,0.14)';
+      ctx.strokeStyle = effectiveDoc ? 'rgba(255,255,255,0.16)' : 'rgba(24,24,27,0.14)';
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.moveTo(startX, lineY);
       ctx.lineTo(endX, lineY);
       ctx.stroke();
 
-      if (!isDoc && rc && span * tlReveal > 4) {
+      if (!effectiveDoc && rc && span * tlReveal > 4) {
         rc.line(startX, lineY, startX + span * tlReveal, lineY, {
           seed: sceneSeed + 115,
           roughness: 1.0,
@@ -1480,7 +1626,7 @@ export function renderSceneFrame(
         ctx.stroke();
       }
 
-      if (!isDoc && tlReveal > 0.05 && tlReveal < 0.96) {
+      if (!effectiveDoc && tlReveal > 0.05 && tlReveal < 0.96) {
         activePenTip = { x: startX + span * tlReveal, y: lineY };
       }
 
@@ -1492,7 +1638,7 @@ export function renderSceneFrame(
 
         ctx.save();
         ctx.globalAlpha = nodeAlpha;
-        if (!isDoc && rc) {
+        if (!effectiveDoc && rc) {
           rc.circle(nx, lineY, 22, {
             seed: sceneSeed + 120 + idx,
             roughness: 1.2,
@@ -1543,12 +1689,16 @@ export function renderSceneFrame(
     const footerReserve = verdict ? (isVertical ? 74 : 68) : 12;
     const availH = stageHeight - footerReserve;
     const maxColH = isVertical ? (availH - 22) / 2 : availH - 16;
+    const leftImg = attachedImg;
+    const rightImg = secondaryImg;
+    const headerThumbW = isVertical ? 82 : 104;
+    const headerThumbH = isVertical ? 48 : 58;
 
     // Measure actual bullet content so comparison boxes hug content proportionally instead of leaving 60% empty void
-    const measureColumnHeight = (points: string[], widthPx: number) => {
+    const measureColumnHeight = (points: string[], widthPx: number, hasColPhoto: boolean) => {
       ctx.save();
       ctx.font = `500 ${isVertical ? 19 : 19}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
-      let h = 84;
+      let h = hasColPhoto ? 94 : 84;
       for (const pt of points) {
         const lines = wrapTextLines(ctx, pt, widthPx - 78).slice(0, 3);
         h += Math.max(1, lines.length) * (isVertical ? 25 : 26) + 20;
@@ -1557,8 +1707,8 @@ export function renderSceneFrame(
       return Math.min(maxColH, Math.max(isVertical ? 230 : 280, h + 16));
     };
 
-    const leftNeedH = measureColumnHeight(leftPts, colW);
-    const rightNeedH = measureColumnHeight(rightPts, colW);
+    const leftNeedH = measureColumnHeight(leftPts, colW, Boolean(leftImg));
+    const rightNeedH = measureColumnHeight(rightPts, colW, Boolean(rightImg));
     const unifiedH = isVertical ? undefined : Math.max(leftNeedH, rightNeedH);
     const leftH = isVertical ? leftNeedH : unifiedH!;
     const rightH = isVertical ? rightNeedH : unifiedH!;
@@ -1574,7 +1724,8 @@ export function renderSceneFrame(
       points: string[],
       accent: string,
       alpha: number,
-      colSeed: number
+      colSeed: number,
+      colPhoto: (HTMLImageElement | DecodedRasterImage) | null
     ) => {
       ctx.save();
       ctx.globalAlpha = alpha;
@@ -1608,20 +1759,31 @@ export function renderSceneFrame(
         ctx.fillRect(x + 14, y, w - 28, 4);
       }
 
-      ctx.font = `700 ${isVertical ? 23 : 23}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
+      if (colPhoto) {
+        const thumbX = x + w - headerThumbW - 18;
+        const thumbY = y + 14;
+        drawCoverImage(ctx, colPhoto, thumbX, thumbY, headerThumbW, headerThumbH, 8, progress, true);
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.5;
+        drawRoundedRect(ctx, thumbX, thumbY, headerThumbW, headerThumbH, 8);
+        ctx.stroke();
+      }
+
+      ctx.font = `700 ${isVertical ? 22 : 23}px "Fraunces", "Noto Serif Devanagari", Georgia, serif`;
       ctx.fillStyle = accent;
       let colHeader = title;
-      const maxHeaderW = w - 48;
+      const maxHeaderW = colPhoto ? w - headerThumbW - 56 : w - 48;
       if (ctx.measureText(colHeader).width > maxHeaderW) {
         while (colHeader.length > 2 && ctx.measureText(`${colHeader}…`).width > maxHeaderW) {
           colHeader = colHeader.slice(0, -1);
         }
         colHeader = `${colHeader.trimEnd()}…`;
       }
-      ctx.fillText(colHeader, x + 24, y + 40);
+      ctx.fillText(colHeader, x + 24, y + (colPhoto ? 46 : 40));
 
-      let cursorY = y + 72;
-      const rowStep = (h - 86) / Math.max(1, points.length);
+      let cursorY = y + (colPhoto ? Math.max(88, headerThumbH + 34) : 72);
+
+      const rowStep = (y + h - cursorY - 12) / Math.max(1, points.length);
       points.forEach((pt, pIdx) => {
         const ptAlpha = easeOutCubic((progress - 0.06 - pIdx * 0.1) / 0.16);
         if (cursorY > y + h - 22) return;
@@ -1657,11 +1819,11 @@ export function renderSceneFrame(
       ctx.restore();
     };
 
-    drawColumn(padX, startBlockY, colW, leftH, leftTitle, leftPts, secondaryColor, leftEnter, sceneSeed + 130);
+    drawColumn(padX, startBlockY, colW, leftH, leftTitle, leftPts, secondaryColor, leftEnter, sceneSeed + 130, leftImg);
     if (isVertical) {
-      drawColumn(padX, startBlockY + leftH + 20, colW, rightH, rightTitle, rightPts, accentColor, rightEnter, sceneSeed + 140);
+      drawColumn(padX, startBlockY + leftH + 20, colW, rightH, rightTitle, rightPts, accentColor, rightEnter, sceneSeed + 140, rightImg);
     } else {
-      drawColumn(padX + colW + colGap, startBlockY, colW, rightH, rightTitle, rightPts, accentColor, rightEnter, sceneSeed + 140);
+      drawColumn(padX + colW + colGap, startBlockY, colW, rightH, rightTitle, rightPts, accentColor, rightEnter, sceneSeed + 140, rightImg);
     }
 
     if (verdict) {
@@ -1911,9 +2073,9 @@ export function renderSceneFrame(
 
     ctx.restore(); // clip
 
-    // Side / Bottom Data Breakdown Zone
+    // Side / Bottom Data Breakdown Zone (with optional foreground focal photo strip distinct from backdrop)
     const noteX = isVertical ? padX : mapX + mapW + 32;
-    const noteY = isVertical ? mapY + mapH + 26 : mapY + 8;
+    let noteY = isVertical ? mapY + mapH + 26 : mapY + 8;
     const noteW = isVertical ? contentWidth : width - noteX - padX;
 
     if (highlights.length > 0) {
@@ -1942,12 +2104,30 @@ export function renderSceneFrame(
         }
         void idx;
       });
-      const listY = chipY + 52;
+      noteY = chipY + 34;
+    }
+
+    // Compact editorial inset photo(s) beside India Map when attached & space permits
+    if (attachedImg && stageBottom - noteY > (isVertical ? 140 : 190)) {
+      const stripH = isVertical ? 82 : 104;
+      if (secondaryImg) {
+        const halfW = (noteW - 10) / 2;
+        drawCoverImage(ctx, attachedImg, noteX, noteY, halfW, stripH, 8, progress, true, imgFraming);
+        drawCoverImage(ctx, secondaryImg, noteX + halfW + 10, noteY, halfW, stripH, 8, progress, true);
+      } else {
+        drawCoverImage(ctx, attachedImg, noteX, noteY, noteW, stripH, 8, progress, true, imgFraming);
+      }
+      noteY += stripH + 22;
+    } else {
+      noteY += 16;
+    }
+
+    if (bullets.length > 0) {
       drawStaggeredBullets(
         ctx,
         bullets,
         noteX,
-        listY,
+        noteY,
         noteW,
         stageBottom - 16,
         progress,
@@ -1955,22 +2135,6 @@ export function renderSceneFrame(
         inkPrimary,
         accentColor,
         isVertical ? 18 : 18,
-        rc,
-        sceneSeed + 185
-      );
-    } else if (bullets.length > 0) {
-      drawStaggeredBullets(
-        ctx,
-        bullets,
-        noteX,
-        noteY + 24,
-        noteW,
-        stageBottom - 16,
-        progress,
-        effectiveDoc,
-        inkPrimary,
-        accentColor,
-        18,
         rc,
         sceneSeed + 185
       );
@@ -2182,7 +2346,7 @@ export function renderSceneFrame(
     const boxX = isVertical ? (width - boxSize) / 2 : padX + 20;
     const boxY = isVertical ? stageTop + 34 : stageTop + (stageHeight - boxSize) / 2;
 
-    if (isDoc) {
+    if (effectiveDoc) {
       ctx.save();
       ctx.fillStyle = '#F9F7F2';
       drawRoundedRect(ctx, boxX - 22, boxY - 22, boxSize + 44, boxSize + 44, 12);
@@ -2206,7 +2370,7 @@ export function renderSceneFrame(
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.lineWidth = 2.5;
-    ctx.strokeStyle = isDoc ? '#18181B' : inkPrimary;
+    ctx.strokeStyle = effectiveDoc ? '#18181B' : inkPrimary;
     for (const stroke of strokes) {
       const pts = stroke.points;
       if (pts.length < 2) continue;
@@ -2228,7 +2392,7 @@ export function renderSceneFrame(
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.lineWidth = isDoc ? 4.2 : 3.8;
+    ctx.lineWidth = effectiveDoc ? 4.2 : 3.8;
 
     for (const stroke of strokes) {
       if (consumed >= drawnBudget) break;
@@ -2240,7 +2404,7 @@ export function renderSceneFrame(
 
       ctx.strokeStyle =
         stroke.ink === 'crimson'
-          ? isDoc
+          ? effectiveDoc
             ? '#B91C1C'
             : '#DC2626'
           : stroke.ink === 'accent'
@@ -2292,7 +2456,7 @@ export function renderSceneFrame(
       labelMaxW,
       stageBottom - 16,
       progress,
-      isDoc,
+      effectiveDoc,
       inkPrimary,
       accentColor,
       isVertical ? 19 : 18,
@@ -2305,7 +2469,7 @@ export function renderSceneFrame(
   ctx.restore();
 
   // 4 & 5. Footer Strip: Source Citation / Photo Credit (Right) + Keyword Strip (Left) with Zero Overlap Guarantee
-  const fallbackPhotoCredit = isPhotoBackdrop && scene.imageCredit ? scene.imageCredit : '';
+  const fallbackPhotoCredit = hasAnyBackdrop ? (scene.backdropImageCredit || scene.imageCredit || '') : '';
   let sourceDisplay = showSourceTags && scene.sourceCitation
     ? scene.sourceCitation.trim()
     : fallbackPhotoCredit;
@@ -2381,7 +2545,12 @@ export function renderSceneFrame(
       const boxW = Math.min(contentWidth - 16, totalLineW + 46);
       const boxH = isVertical ? 58 : 50;
       const cx = (width - boxW) / 2;
-      const cy = height - (isVertical ? 142 : 74);
+      const capOffY = Math.max(-30, Math.min(30, Number(vData.captionOffsetY) || 0));
+      const baseCy = height - (isVertical ? 142 : 74);
+      const cy = Math.max(
+        stageTop + 24,
+        Math.min(height - boxH - 12, baseCy + (capOffY / 30) * (isVertical ? 120 : 62))
+      );
 
       ctx.fillStyle = isDoc ? 'rgba(15, 17, 23, 0.90)' : 'rgba(24, 24, 27, 0.92)';
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';

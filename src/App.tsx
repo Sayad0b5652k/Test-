@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AiDirectorChatResponse,
+  AiDirectorChatTurn,
   AspectRatio,
   SceneAudioAsset,
   StoryboardProject,
@@ -18,6 +19,7 @@ import { CreateProjectPanel } from './components/CreateProjectPanel';
 import { StudioCanvasPreview } from './components/StudioCanvasPreview';
 import { SceneInspector } from './components/SceneInspector';
 import { SceneFilmstrip } from './components/SceneFilmstrip';
+import { AiStudioWorkspace } from './components/AiStudioWorkspace';
 import { TeleprompterStudio } from './components/TeleprompterStudio';
 import { ExportAndPolicyKit } from './components/ExportAndPolicyKit';
 import {
@@ -35,6 +37,7 @@ import {
   pruneAudioExcept,
   saveSceneAudio,
   saveSceneImage,
+  saveSceneImageLayers,
 } from './audio/audioStore';
 
 type StudioTab = 'create' | 'studio' | 'teleprompter' | 'export';
@@ -135,6 +138,10 @@ export default function App() {
   const [isExpanding, setIsExpanding] = useState(false);
   const [autoPhotosBusy, setAutoPhotosBusy] = useState(false);
   const [directorUndoStack, setDirectorUndoStack] = useState<StoryboardProject[]>([]);
+  const [studioLayout, setStudioLayout] = useState<'split' | 'full_ai'>('split');
+  const [architectFullScreen, setArchitectFullScreen] = useState(false);
+  const [directorTurns, setDirectorTurns] = useState<AiDirectorChatTurn[]>([]);
+  const aiPhotoOffsetsRef = useRef<Record<string, number>>({});
   // bumped when a project/sample is (re)loaded so saved voices are restored even if the project id is unchanged
   const [audioReloadTick, setAudioReloadTick] = useState(0);
 
@@ -158,7 +165,12 @@ export default function App() {
         const lightweight: StoryboardProject = {
           ...project,
           thumbnail: { ...project.thumbnail, imageDataUrl: undefined },
-          scenes: project.scenes.map((s) => ({ ...s, imageDataUrl: undefined })),
+          scenes: project.scenes.map((s) => ({
+            ...s,
+            imageDataUrl: undefined,
+            backdropImageDataUrl: undefined,
+            secondaryImageDataUrl: undefined,
+          })),
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(lightweight));
       } catch {
@@ -184,15 +196,24 @@ export default function App() {
           if (prev.id !== project.id) return prev;
           let changed = false;
           const nextScenes = prev.scenes.map((sc) => {
-            if (sc.imageDataUrl) return sc;
             const rec = imgMap.get(sc.id);
             if (!rec) return sc;
+            const needPrimary = !sc.imageDataUrl && Boolean(rec.imageDataUrl);
+            const needBackdrop = !sc.backdropImageDataUrl && Boolean(rec.backdropImageDataUrl);
+            const needSecondary = !sc.secondaryImageDataUrl && Boolean(rec.secondaryImageDataUrl);
+            if (!needPrimary && !needBackdrop && !needSecondary) return sc;
             changed = true;
             return {
               ...sc,
-              imageDataUrl: rec.imageDataUrl,
-              imageCredit: rec.imageCredit || sc.imageCredit,
-              imageSourceUrl: rec.imageSourceUrl || sc.imageSourceUrl,
+              imageDataUrl: sc.imageDataUrl || rec.imageDataUrl,
+              imageCredit: sc.imageCredit || rec.imageCredit,
+              imageSourceUrl: sc.imageSourceUrl || rec.imageSourceUrl,
+              backdropImageDataUrl: sc.backdropImageDataUrl || rec.backdropImageDataUrl,
+              backdropImageCredit: sc.backdropImageCredit || rec.backdropImageCredit,
+              backdropImageSourceUrl: sc.backdropImageSourceUrl || rec.backdropImageSourceUrl,
+              secondaryImageDataUrl: sc.secondaryImageDataUrl || rec.secondaryImageDataUrl,
+              secondaryImageCredit: sc.secondaryImageCredit || rec.secondaryImageCredit,
+              secondaryImageSourceUrl: sc.secondaryImageSourceUrl || rec.secondaryImageSourceUrl,
             };
           });
           return changed ? { ...prev, scenes: nextScenes } : prev;
@@ -260,8 +281,30 @@ export default function App() {
   const handleUpdateScene = (sceneId: string, patch: Partial<StoryboardScene>) => {
     setProject((prev) => {
       const nextScenes = prev.scenes.map((sc) => (sc.id === sceneId ? { ...sc, ...patch } : sc));
-      if (patch.imageDataUrl) {
-        saveSceneImage(prev.id, sceneId, patch.imageDataUrl, patch.imageCredit, patch.imageSourceUrl);
+      if (patch.imageDataUrl || patch.backdropImageDataUrl || patch.secondaryImageDataUrl) {
+        void saveSceneImageLayers(prev.id, sceneId, {
+          ...(patch.imageDataUrl
+            ? {
+                imageDataUrl: patch.imageDataUrl,
+                imageCredit: patch.imageCredit,
+                imageSourceUrl: patch.imageSourceUrl,
+              }
+            : {}),
+          ...(patch.backdropImageDataUrl
+            ? {
+                backdropImageDataUrl: patch.backdropImageDataUrl,
+                backdropImageCredit: patch.backdropImageCredit,
+                backdropImageSourceUrl: patch.backdropImageSourceUrl,
+              }
+            : {}),
+          ...(patch.secondaryImageDataUrl
+            ? {
+                secondaryImageDataUrl: patch.secondaryImageDataUrl,
+                secondaryImageCredit: patch.secondaryImageCredit,
+                secondaryImageSourceUrl: patch.secondaryImageSourceUrl,
+              }
+            : {}),
+        });
       }
       return { ...prev, scenes: nextScenes };
     });
@@ -362,15 +405,61 @@ export default function App() {
     }
   };
 
-  const handleProjectCreated = (newProject: StoryboardProject) => {
+  const handleProjectCreated = (
+    newProject: StoryboardProject,
+    predecodedAudio?: Record<string, SceneAudioAsset>
+  ) => {
     setProject(newProject);
+    if (newProject.recommendedVoice) {
+      setSelectedTtsVoice(newProject.recommendedVoice);
+    }
     setDirectorUndoStack([]);
-    setAudioAssets({});
-    setAudioReloadTick((t) => t + 1);
+    setDirectorTurns([]);
+    const hasStreamedAudio = predecodedAudio && Object.keys(predecodedAudio).length > 0;
+    setAudioAssets(hasStreamedAudio ? predecodedAudio : {});
+    if (hasStreamedAudio) {
+      for (const asset of Object.values(predecodedAudio)) {
+        void saveSceneAudio(newProject.id, asset);
+      }
+    } else {
+      setAudioReloadTick((t) => t + 1);
+    }
+
+    for (const sc of newProject.scenes) {
+      if (sc.imageDataUrl || sc.backdropImageDataUrl || sc.secondaryImageDataUrl) {
+        void saveSceneImageLayers(newProject.id, sc.id, {
+          imageDataUrl: sc.imageDataUrl,
+          imageCredit: sc.imageCredit,
+          imageSourceUrl: sc.imageSourceUrl,
+          backdropImageDataUrl: sc.backdropImageDataUrl,
+          backdropImageCredit: sc.backdropImageCredit,
+          backdropImageSourceUrl: sc.backdropImageSourceUrl,
+          secondaryImageDataUrl: sc.secondaryImageDataUrl,
+          secondaryImageCredit: sc.secondaryImageCredit,
+          secondaryImageSourceUrl: sc.secondaryImageSourceUrl,
+        });
+      }
+    }
+
     setSelectedSceneIndex(0);
+    setArchitectFullScreen(false);
     setActiveTab('studio');
-    setInspectorNotice({ kind: 'info', text: 'Fetching real portraits and editorial photos for your scenes...' });
-    void fetchPhotosForScenes(newProject.id, newProject.scenes, true);
+
+    const missingPhotoScenes = newProject.scenes.filter(
+      (s) => !s.imageDataUrl && !s.backdropImageDataUrl
+    );
+    if (missingPhotoScenes.length > 0) {
+      setInspectorNotice({ kind: 'info', text: 'Fetching remaining scene photos...' });
+      void fetchPhotosForScenes(newProject.id, newProject.scenes, true);
+    } else if (hasStreamedAudio) {
+      const voicedCount = Object.keys(predecodedAudio).length;
+      setInspectorNotice({
+        kind: 'info',
+        text: `Autonomous Studio ready: ${newProject.scenes.length} layered scenes + ${voicedCount} AI voice tracks generated.`,
+      });
+    } else {
+      setInspectorNotice(null);
+    }
   };
 
   const handleLoadSample = (kind: 'political' | 'study') => {
@@ -378,6 +467,7 @@ export default function App() {
     const loadedProject = { ...sample, createdAt: new Date().toISOString() };
     setProject(loadedProject);
     setDirectorUndoStack([]);
+    setDirectorTurns([]);
     setAudioAssets({});
     setAudioReloadTick((t) => t + 1);
     setSelectedSceneIndex(0);
@@ -614,7 +704,12 @@ export default function App() {
     const ops = Array.isArray(result.operations) ? result.operations : [];
     const editedSceneIds: string[] = [];
     const changedNarrationIds: string[] = [];
-    const mediaTasks: { sceneId: string; query: string; aiPrompt?: string }[] = [];
+    const mediaTasks: {
+      sceneId: string;
+      role: 'primary' | 'backdrop' | 'secondary';
+      query: string;
+      aiPrompt?: string;
+    }[] = [];
     const mediaNotices: string[] = [];
 
     let nextScenes = [...baseSnapshot.scenes];
@@ -655,8 +750,25 @@ export default function App() {
         if (op.generateAiImagePrompt || op.fetchNewPhoto) {
           mediaTasks.push({
             sceneId: added.id,
+            role: 'primary',
             query: added.visualData.imageQuery || added.chapterTitle,
             aiPrompt: op.generateAiImagePrompt,
+          });
+        }
+        if (op.generateBackdropAiPrompt || op.fetchBackdropPhoto) {
+          mediaTasks.push({
+            sceneId: added.id,
+            role: 'backdrop',
+            query: added.visualData.backdropQuery || added.visualData.imageQuery || added.chapterTitle,
+            aiPrompt: op.generateBackdropAiPrompt,
+          });
+        }
+        if (op.generateSecondaryAiPrompt || op.fetchSecondaryPhoto) {
+          mediaTasks.push({
+            sceneId: added.id,
+            role: 'secondary',
+            query: added.visualData.secondaryImageQuery || added.visualData.rightTitle || added.chapterTitle,
+            aiPrompt: op.generateSecondaryAiPrompt,
           });
         }
         continue;
@@ -675,6 +787,12 @@ export default function App() {
           imageDataUrl: prevScene.imageDataUrl,
           imageCredit: prevScene.imageCredit,
           imageSourceUrl: prevScene.imageSourceUrl,
+          backdropImageDataUrl: prevScene.backdropImageDataUrl,
+          backdropImageCredit: prevScene.backdropImageCredit,
+          backdropImageSourceUrl: prevScene.backdropImageSourceUrl,
+          secondaryImageDataUrl: prevScene.secondaryImageDataUrl,
+          secondaryImageCredit: prevScene.secondaryImageCredit,
+          secondaryImageSourceUrl: prevScene.secondaryImageSourceUrl,
         };
         nextScenes[idx] = merged;
         editedSceneIds.push(merged.id);
@@ -691,8 +809,45 @@ export default function App() {
         if (op.generateAiImagePrompt || op.fetchNewPhoto || (queryChanged && !merged.imageDataUrl)) {
           mediaTasks.push({
             sceneId: merged.id,
+            role: 'primary',
             query: merged.visualData.imageQuery || merged.chapterTitle,
             aiPrompt: op.generateAiImagePrompt,
+          });
+        }
+
+        const backdropChanged =
+          Boolean(merged.visualData.backdropQuery?.trim()) &&
+          merged.visualData.backdropQuery?.trim().toLowerCase() !==
+            prevScene.visualData.backdropQuery?.trim().toLowerCase();
+
+        if (
+          op.generateBackdropAiPrompt ||
+          op.fetchBackdropPhoto ||
+          (backdropChanged && !merged.backdropImageDataUrl)
+        ) {
+          mediaTasks.push({
+            sceneId: merged.id,
+            role: 'backdrop',
+            query: merged.visualData.backdropQuery || merged.visualData.imageQuery || merged.chapterTitle,
+            aiPrompt: op.generateBackdropAiPrompt,
+          });
+        }
+
+        const secondaryChanged =
+          Boolean(merged.visualData.secondaryImageQuery?.trim()) &&
+          merged.visualData.secondaryImageQuery?.trim().toLowerCase() !==
+            prevScene.visualData.secondaryImageQuery?.trim().toLowerCase();
+
+        if (
+          op.generateSecondaryAiPrompt ||
+          op.fetchSecondaryPhoto ||
+          (secondaryChanged && !merged.secondaryImageDataUrl)
+        ) {
+          mediaTasks.push({
+            sceneId: merged.id,
+            role: 'secondary',
+            query: merged.visualData.secondaryImageQuery || merged.visualData.rightTitle || merged.chapterTitle,
+            aiPrompt: op.generateSecondaryAiPrompt,
           });
         }
       }
@@ -720,6 +875,10 @@ export default function App() {
       };
     }
 
+    if (ops.length === 0) {
+      return { editedSceneIds: [], changedNarrationIds: [], mediaNotices: [] };
+    }
+
     setDirectorUndoStack((stack) => [...stack.slice(-11), baseSnapshot]);
     setProject({
       ...baseSnapshot,
@@ -731,8 +890,8 @@ export default function App() {
     });
     setSelectedSceneIndex(Math.max(0, Math.min(nextScenes.length - 1, focusIndex)));
 
-    // Execute requested photo/AI media fetch cleanly
-    for (const task of mediaTasks.slice(0, 4)) {
+    // Execute requested photo/AI media fetch cleanly per layer role (primary / backdrop / secondary)
+    for (const task of mediaTasks.slice(0, 6)) {
       try {
         let dataUrl = '';
         let credit = '';
@@ -747,15 +906,26 @@ export default function App() {
           if (cfRes.ok) {
             const cfData = await cfRes.json();
             dataUrl = cfData.dataUrl || '';
-            credit = cfData.credit || 'AI Illustration (Cloudflare AI)';
+            credit = cfData.credit || 'AI Visual';
           }
         }
 
         if (!dataUrl && task.query) {
+          const existingScene = baseSnapshot.scenes.find((s) => s.id === task.sceneId);
+          const offKey = `${task.sceneId}:${task.role}:${task.query}`;
+          const alreadyHasLayer =
+            task.role === 'backdrop'
+              ? Boolean(existingScene?.backdropImageDataUrl)
+              : task.role === 'secondary'
+                ? Boolean(existingScene?.secondaryImageDataUrl)
+                : Boolean(existingScene?.imageDataUrl);
+          const nextOffset = alreadyHasLayer ? (aiPhotoOffsetsRef.current[offKey] ?? 0) + 1 : 0;
+          aiPhotoOffsetsRef.current[offKey] = nextOffset;
+
           const phRes = await fetch('/api/media/search-photo', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ query: task.query }),
+            body: JSON.stringify({ query: task.query, offset: nextOffset }),
           });
           if (phRes.ok) {
             const phData = await phRes.json();
@@ -770,15 +940,51 @@ export default function App() {
             if (curr.id !== baseSnapshot.id) return curr;
             return {
               ...curr,
-              scenes: curr.scenes.map((sc) =>
-                sc.id === task.sceneId
-                  ? { ...sc, imageDataUrl: dataUrl, imageCredit: credit, imageSourceUrl: sourceUrl }
-                  : sc
-              ),
+              scenes: curr.scenes.map((sc) => {
+                if (sc.id !== task.sceneId) return sc;
+                if (task.role === 'backdrop') {
+                  return {
+                    ...sc,
+                    backdropImageDataUrl: dataUrl,
+                    backdropImageCredit: credit,
+                    backdropImageSourceUrl: sourceUrl,
+                  };
+                }
+                if (task.role === 'secondary') {
+                  return {
+                    ...sc,
+                    secondaryImageDataUrl: dataUrl,
+                    secondaryImageCredit: credit,
+                    secondaryImageSourceUrl: sourceUrl,
+                  };
+                }
+                return {
+                  ...sc,
+                  imageDataUrl: dataUrl,
+                  imageCredit: credit,
+                  imageSourceUrl: sourceUrl,
+                };
+              }),
             };
           });
-          saveSceneImage(baseSnapshot.id, task.sceneId, dataUrl, credit, sourceUrl);
-          mediaNotices.push(`Attached photo: "${task.query.slice(0, 28)}"`);
+          if (task.role === 'backdrop') {
+            void saveSceneImageLayers(baseSnapshot.id, task.sceneId, {
+              backdropImageDataUrl: dataUrl,
+              backdropImageCredit: credit,
+              backdropImageSourceUrl: sourceUrl,
+            });
+            mediaNotices.push(`Backdrop set: "${task.query.slice(0, 24)}"`);
+          } else if (task.role === 'secondary') {
+            void saveSceneImageLayers(baseSnapshot.id, task.sceneId, {
+              secondaryImageDataUrl: dataUrl,
+              secondaryImageCredit: credit,
+              secondaryImageSourceUrl: sourceUrl,
+            });
+            mediaNotices.push(`2nd photo set: "${task.query.slice(0, 24)}"`);
+          } else {
+            saveSceneImage(baseSnapshot.id, task.sceneId, dataUrl, credit, sourceUrl);
+            mediaNotices.push(`Attached photo: "${task.query.slice(0, 24)}"`);
+          }
         }
       } catch {
         // non-fatal; user still keeps existing scene visuals
@@ -795,10 +1001,15 @@ export default function App() {
     { id: 'export', label: 'Export & Kit' },
   ];
 
+  const isFullScreenShell =
+    (activeTab === 'studio' && studioLayout === 'full_ai') ||
+    (activeTab === 'create' && architectFullScreen);
+
   return (
-    <div className="min-h-screen text-zinc-900">
-      {/* Header: logo, project niche, numbered steps, one main action */}
-      <header className="sticky top-0 z-30 border-b border-[var(--line)] bg-white/80 backdrop-blur-md">
+    <div className={isFullScreenShell ? 'h-dvh w-full overflow-hidden text-zinc-900' : 'min-h-screen text-zinc-900'}>
+      {/* Header hidden in true full-screen AI Chat / Preview modes so video & chat occupy 100% viewport */}
+      {!isFullScreenShell && (
+        <header className="sticky top-0 z-30 border-b border-[var(--line)] bg-white/80 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1380px] items-center gap-5 px-5 py-3 sm:px-8">
           <button
             type="button"
@@ -888,20 +1099,49 @@ export default function App() {
           })}
         </nav>
       </header>
+      )}
 
       {/* Main Workspace */}
-      <main className="mx-auto max-w-[1380px] px-4 py-6 sm:px-8 sm:py-8">
-        <div key={activeTab} className="rise">
+      <main
+        className={
+          isFullScreenShell
+            ? 'h-dvh w-full overflow-hidden'
+            : 'mx-auto max-w-[1380px] px-4 py-6 sm:px-8 sm:py-8'
+        }
+      >
+        <div key={activeTab} className={isFullScreenShell ? 'h-full w-full' : 'rise'}>
         {activeTab === 'create' && (
           <CreateProjectPanel
             onProjectCreated={handleProjectCreated}
             onLoadSample={handleLoadSample}
+            onArchitectModeChange={setArchitectFullScreen}
+            audioSettings={settings}
           />
         )}
 
-        {activeTab === 'studio' && (
+        {activeTab === 'studio' && studioLayout === 'full_ai' && (
+          <AiStudioWorkspace
+            project={project}
+            selectedSceneIndex={selectedSceneIndex}
+            onSelectSceneIndex={setSelectedSceneIndex}
+            audioAssets={audioAssets}
+            settings={settings}
+            turns={directorTurns}
+            onTurnsChange={setDirectorTurns}
+            onApplyDirectorResult={handleApplyDirectorResult}
+            onRevoiceScenes={handleRevoiceScenes}
+            canUndo={directorUndoStack.length > 0}
+            undoCount={directorUndoStack.length}
+            onUndo={handleUndoDirectorEdit}
+            ttsBusySceneId={ttsBusySceneId}
+            onExitFullView={() => setStudioLayout('split')}
+            onJumpToExport={() => setActiveTab('export')}
+          />
+        )}
+
+        {activeTab === 'studio' && studioLayout === 'split' && (
           <div className="rise flex flex-col gap-6">
-            {/* Project heading */}
+            {/* Project heading + Studio Layout Switcher */}
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div>
                 <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-accent">
@@ -912,13 +1152,33 @@ export default function App() {
                   {project.title}
                 </h1>
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab('create')}
-                className="shrink-0 whitespace-nowrap rounded-xl border border-[var(--line)] bg-white px-4 py-2 text-xs font-medium text-zinc-800 hover:bg-panel"
-              >
-                New Topic / Script
-              </button>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 rounded-xl border border-[var(--line)] bg-panel-2 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setStudioLayout('split')}
+                    className="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-zinc-900 shadow-xs whitespace-nowrap"
+                  >
+                    Manual Studio
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStudioLayout('full_ai')}
+                    className="rounded-lg px-3 py-1.5 text-xs font-semibold text-accent hover:bg-white/70 whitespace-nowrap"
+                  >
+                    Full-Page AI Chat
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('create')}
+                  className="shrink-0 whitespace-nowrap rounded-xl border border-[var(--line)] bg-white px-4 py-2 text-xs font-medium text-zinc-800 hover:bg-panel"
+                >
+                  New Topic / Script
+                </button>
+              </div>
             </div>
 
             {/* 2-Column Balanced Studio Workspace */}
@@ -974,6 +1234,9 @@ export default function App() {
                     setProject((p) => ({ ...p, aspectRatio }))
                   }
                   onToggleSetting={(key) => setSettings((s) => ({ ...s, [key]: !s[key] }))}
+                  directorTurns={directorTurns}
+                  onDirectorTurnsChange={setDirectorTurns}
+                  onExpandFullAiChat={() => setStudioLayout('full_ai')}
                   onApplyDirectorResult={handleApplyDirectorResult}
                   onRevoiceScenes={handleRevoiceScenes}
                   canUndoDirector={directorUndoStack.length > 0}

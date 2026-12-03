@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   AiDirectorChatResponse,
+  AiDirectorChatTurn,
   AspectRatio,
   SceneAudioAsset,
   SceneBackdropMode,
@@ -58,6 +59,9 @@ interface SceneInspectorProps {
   onUpdateProjectTheme: (theme: VisualThemePreset) => void;
   onUpdateAspectRatio: (ratio: AspectRatio) => void;
   onToggleSetting: (key: 'showCaptions' | 'showSourceTags' | 'showHandInWhiteboard') => void;
+  directorTurns?: AiDirectorChatTurn[];
+  onDirectorTurnsChange?: React.Dispatch<React.SetStateAction<AiDirectorChatTurn[]>>;
+  onExpandFullAiChat?: () => void;
   onApplyDirectorResult: (
     result: AiDirectorChatResponse
   ) => Promise<{
@@ -184,6 +188,9 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
   onUpdateProjectTheme,
   onUpdateAspectRatio,
   onToggleSetting,
+  directorTurns,
+  onDirectorTurnsChange,
+  onExpandFullAiChat,
   onApplyDirectorResult,
   onRevoiceScenes,
   canUndoDirector,
@@ -193,7 +200,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
   const [editorMode, setEditorMode] = useState<'manual' | 'ai_chat'>('manual');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('words');
   const [inspectorError, setInspectorError] = useState<string | null>(null);
-  const [mediaBusy, setMediaBusy] = useState<'wiki' | 'cf' | null>(null);
+  const [mediaBusy, setMediaBusy] = useState<string | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewPlaying, setPreviewPlaying] = useState(false);
@@ -292,32 +299,61 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
     }
   };
 
-  const handleUploadClipping = async (file: File | undefined) => {
+  const handleUploadLayerImage = async (
+    role: 'primary' | 'backdrop' | 'secondary',
+    file: File | undefined
+  ) => {
     if (!file) return;
     setMediaError(null);
     try {
       const dataUrl = await compressImageFileToDataUrl(file);
-      onUpdateScene(scene.id, {
-        imageDataUrl: dataUrl,
-        imageCredit: 'Source: Uploaded Clipping',
-        imageSourceUrl: undefined,
-        visualType:
-          scene.visualType === 'hook_title' || scene.visualType === 'vector_sketch'
-            ? 'split_dossier'
-            : scene.visualType,
-      });
+      if (role === 'backdrop') {
+        onUpdateScene(scene.id, {
+          backdropImageDataUrl: dataUrl,
+          backdropImageCredit: 'Backdrop: Uploaded Image',
+          backdropImageSourceUrl: undefined,
+        });
+      } else if (role === 'secondary') {
+        onUpdateScene(scene.id, {
+          secondaryImageDataUrl: dataUrl,
+          secondaryImageCredit: '2nd Photo: Uploaded Image',
+          secondaryImageSourceUrl: undefined,
+        });
+      } else {
+        onUpdateScene(scene.id, {
+          imageDataUrl: dataUrl,
+          imageCredit: 'Source: Uploaded Clipping',
+          imageSourceUrl: undefined,
+          visualType:
+            scene.visualType === 'hook_title' || scene.visualType === 'vector_sketch'
+              ? 'split_dossier'
+              : scene.visualType,
+        });
+      }
     } catch (err) {
       setMediaError(err instanceof Error ? err.message : 'Could not load image.');
     }
   };
 
-  const handleFetchWikimediaPhoto = async () => {
+  const handleFetchLayerPhoto = async (role: 'primary' | 'backdrop' | 'secondary') => {
     setMediaError(null);
-    setMediaBusy('wiki');
+    setMediaBusy(`${role}:wiki`);
     try {
-      const query = scene.visualData.imageQuery || scene.chapterTitle;
-      const offsetKey = `${scene.id}:${query}`;
-      const offset = scene.imageDataUrl ? (photoOffsetsRef.current[offsetKey] ?? 0) + 1 : 0;
+      const query =
+        role === 'backdrop'
+          ? scene.visualData.backdropQuery || scene.visualData.imageQuery || scene.chapterTitle
+          : role === 'secondary'
+            ? scene.visualData.secondaryImageQuery || scene.visualData.rightTitle || scene.chapterTitle
+            : scene.visualData.imageQuery || scene.chapterTitle;
+
+      const offsetKey = `${scene.id}:${role}:${query}`;
+      const hasLayer =
+        role === 'backdrop'
+          ? Boolean(scene.backdropImageDataUrl)
+          : role === 'secondary'
+            ? Boolean(scene.secondaryImageDataUrl)
+            : Boolean(scene.imageDataUrl);
+      const offset = hasLayer ? (photoOffsetsRef.current[offsetKey] ?? 0) + 1 : 0;
       photoOffsetsRef.current[offsetKey] = offset;
 
       const res = await fetch('/api/media/search-photo', {
@@ -328,15 +364,29 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'No photo found.');
 
-      onUpdateScene(scene.id, {
-        imageDataUrl: data.dataUrl,
-        imageCredit: data.credit || 'Photo: Wikipedia / Wikimedia',
-        imageSourceUrl: typeof data.sourceUrl === 'string' ? data.sourceUrl : undefined,
-        visualType:
-          scene.visualType === 'hook_title' || scene.visualType === 'vector_sketch'
-            ? 'split_dossier'
-            : scene.visualType,
-      });
+      if (role === 'backdrop') {
+        onUpdateScene(scene.id, {
+          backdropImageDataUrl: data.dataUrl,
+          backdropImageCredit: data.credit || 'Backdrop: Stock / Wikimedia',
+          backdropImageSourceUrl: typeof data.sourceUrl === 'string' ? data.sourceUrl : undefined,
+        });
+      } else if (role === 'secondary') {
+        onUpdateScene(scene.id, {
+          secondaryImageDataUrl: data.dataUrl,
+          secondaryImageCredit: data.credit || '2nd Photo: Stock / Wikimedia',
+          secondaryImageSourceUrl: typeof data.sourceUrl === 'string' ? data.sourceUrl : undefined,
+        });
+      } else {
+        onUpdateScene(scene.id, {
+          imageDataUrl: data.dataUrl,
+          imageCredit: data.credit || 'Photo: Wikipedia / Wikimedia',
+          imageSourceUrl: typeof data.sourceUrl === 'string' ? data.sourceUrl : undefined,
+          visualType:
+            scene.visualType === 'hook_title' || scene.visualType === 'vector_sketch'
+              ? 'split_dossier'
+              : scene.visualType,
+        });
+      }
     } catch (err) {
       setMediaError(err instanceof Error ? err.message : 'Photo search failed.');
     } finally {
@@ -344,32 +394,53 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
     }
   };
 
-  const handleGenerateCloudflareImage = async () => {
+  const handleGenerateLayerAiImage = async (role: 'primary' | 'backdrop' | 'secondary') => {
     setMediaError(null);
-    setMediaBusy('cf');
+    setMediaBusy(`${role}:cf`);
     try {
       const prompt =
-        scene.visualData.imageQuery ||
-        `${scene.chapterTitle}, ${project.niche} editorial explainer illustration`;
+        role === 'backdrop'
+          ? scene.visualData.backdropQuery ||
+            `Atmospheric documentary backdrop for ${scene.chapterTitle}, clean wide composition, no text`
+          : role === 'secondary'
+            ? scene.visualData.secondaryImageQuery ||
+              `Contrasting second editorial photo for ${scene.chapterTitle}, clean composition`
+            : scene.visualData.imageQuery ||
+              `${scene.chapterTitle}, ${project.niche} editorial explainer illustration`;
+
       const res = await fetch('/api/media/generate-image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Cloudflare image generation failed.');
+      if (!res.ok) throw new Error(data.error || 'AI image generation failed.');
 
-      onUpdateScene(scene.id, {
-        imageDataUrl: data.dataUrl,
-        imageCredit: data.credit || 'AI Illustration (Cloudflare Flux)',
-        imageSourceUrl: undefined,
-        visualType:
-          scene.visualType === 'hook_title' || scene.visualType === 'vector_sketch'
-            ? 'split_dossier'
-            : scene.visualType,
-      });
+      if (role === 'backdrop') {
+        onUpdateScene(scene.id, {
+          backdropImageDataUrl: data.dataUrl,
+          backdropImageCredit: data.credit || 'AI Backdrop',
+          backdropImageSourceUrl: undefined,
+        });
+      } else if (role === 'secondary') {
+        onUpdateScene(scene.id, {
+          secondaryImageDataUrl: data.dataUrl,
+          secondaryImageCredit: data.credit || 'AI 2nd Photo',
+          secondaryImageSourceUrl: undefined,
+        });
+      } else {
+        onUpdateScene(scene.id, {
+          imageDataUrl: data.dataUrl,
+          imageCredit: data.credit || 'AI Illustration',
+          imageSourceUrl: undefined,
+          visualType:
+            scene.visualType === 'hook_title' || scene.visualType === 'vector_sketch'
+              ? 'split_dossier'
+              : scene.visualType,
+        });
+      }
     } catch (err) {
-      setMediaError(err instanceof Error ? err.message : 'Cloudflare image error.');
+      setMediaError(err instanceof Error ? err.message : 'AI image error.');
     } finally {
       setMediaBusy(null);
     }
@@ -413,6 +484,9 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               project={project}
               selectedSceneIndex={selectedSceneIndex}
               audioAssets={audioAssets}
+              turns={directorTurns}
+              onTurnsChange={onDirectorTurnsChange}
+              onExpandFullView={onExpandFullAiChat}
               onApplyDirectorResult={onApplyDirectorResult}
               onRevoiceScenes={onRevoiceScenes}
               canUndo={canUndoDirector}
@@ -654,17 +728,17 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                   type="file"
                   accept="image/*"
                   className="hidden"
-                  onChange={(e) => handleUploadClipping(e.target.files?.[0])}
+                  onChange={(e) => handleUploadLayerImage('primary', e.target.files?.[0])}
                 />
               </label>
 
               <button
                 type="button"
                 disabled={mediaBusy !== null}
-                onClick={handleFetchWikimediaPhoto}
+                onClick={() => handleFetchLayerPhoto('primary')}
                 className="flex items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
-                {mediaBusy === 'wiki' ? (
+                {mediaBusy === 'primary:wiki' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Search className="h-3.5 w-3.5 text-accent" />
@@ -675,34 +749,317 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
               <button
                 type="button"
                 disabled={mediaBusy !== null}
-                onClick={handleGenerateCloudflareImage}
+                onClick={() => handleGenerateLayerAiImage('primary')}
                 className="flex items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
-                {mediaBusy === 'cf' ? (
+                {mediaBusy === 'primary:cf' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Wand2 className="h-3.5 w-3.5 text-accent" />
                 )}
-                Cloudflare AI Image
+                AI Image
               </button>
             </div>
 
             {scene.imageDataUrl && (
-              <div className="mt-2.5 flex items-center gap-3">
-                <img
-                  src={scene.imageDataUrl}
-                  alt={scene.chapterTitle}
-                  className="h-14 w-24 rounded-md border border-zinc-200 object-cover"
-                />
-                <span className="text-[11px] text-zinc-600">
-                  {scene.imageCredit || 'Attached to scene frame'}
-                </span>
+              <div className="mt-2.5 flex flex-col gap-2.5 border-t border-zinc-200/70 pt-2.5">
+                <div className="flex items-center gap-3">
+                  <img
+                    src={scene.imageDataUrl}
+                    alt={scene.chapterTitle}
+                    className="h-14 w-24 rounded-md border border-zinc-200 object-cover"
+                  />
+                  <span className="text-[11px] text-zinc-600">
+                    {scene.imageCredit || 'Attached to scene frame'}
+                  </span>
+                </div>
+
+                {/* Manual Photo Position & Zoom Controls */}
+                <div className="grid grid-cols-1 gap-2 rounded-md bg-white p-2.5 sm:grid-cols-2">
+                  <div>
+                    <div className="mb-1 flex items-center justify-between text-[10px] font-medium text-zinc-600">
+                      <span>Photo Up / Down</span>
+                      <span className="font-mono-nums">{scene.visualData.imageOffsetY ?? 0}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-40}
+                      max={40}
+                      step={2}
+                      value={scene.visualData.imageOffsetY ?? 0}
+                      onChange={(e) =>
+                        onUpdateScene(scene.id, {
+                          visualData: {
+                            ...scene.visualData,
+                            imageOffsetY: Number(e.target.value),
+                          },
+                        })
+                      }
+                      aria-label="Photo vertical offset"
+                      className="studio-slider w-full"
+                    />
+                  </div>
+                  <div>
+                    <div className="mb-1 flex items-center justify-between text-[10px] font-medium text-zinc-600">
+                      <span>Photo Zoom</span>
+                      <span className="font-mono-nums">{(scene.visualData.imageZoom ?? 1).toFixed(2)}x</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.7}
+                      max={1.6}
+                      step={0.05}
+                      value={scene.visualData.imageZoom ?? 1}
+                      onChange={(e) =>
+                        onUpdateScene(scene.id, {
+                          visualData: {
+                            ...scene.visualData,
+                            imageZoom: Number(e.target.value),
+                          },
+                        })
+                      }
+                      aria-label="Photo zoom"
+                      className="studio-slider w-full"
+                    />
+                  </div>
+                  {(scene.visualType === 'split_dossier' || scene.visualType === 'hook_title') &&
+                    scene.visualData.backdropMode !== 'photo_backdrop' && (
+                      <div className="flex items-center justify-between gap-2 sm:col-span-2">
+                        <span className="text-[10px] font-medium text-zinc-600">Photo Side</span>
+                        <div className="flex items-center gap-1 rounded bg-panel-2 p-0.5">
+                          {(['left', 'right'] as const).map((side) => {
+                            const active = (scene.visualData.mediaSide || 'left') === side;
+                            return (
+                              <button
+                                key={side}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateScene(scene.id, {
+                                    visualData: { ...scene.visualData, mediaSide: side },
+                                  })
+                                }
+                                className={`rounded px-2 py-0.5 text-[10px] font-medium capitalize ${
+                                  active ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
+                                }`}
+                              >
+                                {side}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                </div>
               </div>
             )}
 
             {mediaError && (
               <p className="mt-2 text-[11px] font-medium text-red-600">{mediaError}</p>
             )}
+          </div>
+
+          {/* Dedicated Backdrop Layer + 2nd Comparison/Inset Photo Layer */}
+          <div className="flex flex-col gap-3 rounded-lg border border-zinc-200/80 bg-panel p-3">
+            <span className="text-[11px] font-semibold text-zinc-800">
+              Layered Visuals: Backdrop &amp; 2nd Foreground Photo
+            </span>
+
+            {/* Backdrop Photo */}
+            <div className="rounded-md border border-zinc-200/70 bg-white p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-zinc-700">
+                  Background Backdrop (Maps, Charts &amp; Cards)
+                </span>
+                {scene.backdropImageDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateScene(scene.id, {
+                        backdropImageDataUrl: undefined,
+                        backdropImageCredit: undefined,
+                        backdropImageSourceUrl: undefined,
+                      })
+                    }
+                    className="flex items-center gap-1 text-[10px] font-medium text-red-600 hover:underline"
+                  >
+                    <X className="h-3 w-3" />
+                    Remove
+                  </button>
+                )}
+              </div>
+
+              <input
+                type="text"
+                value={scene.visualData.backdropQuery || ''}
+                placeholder="Backdrop search keywords (e.g. Indian Parliament building aerial)"
+                onChange={(e) =>
+                  onUpdateScene(scene.id, {
+                    visualData: { ...scene.visualData, backdropQuery: e.target.value },
+                  })
+                }
+                className="mt-1.5 w-full rounded-md border border-zinc-200 bg-panel px-2.5 py-1 text-xs text-zinc-900 outline-none focus:border-accent"
+              />
+
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                <label className="flex cursor-pointer items-center gap-1 rounded border border-zinc-300 bg-white px-2 py-1 text-[10px] font-medium text-zinc-800 hover:bg-zinc-50">
+                  <ImagePlus className="h-3 w-3 text-accent" />
+                  Upload
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => handleUploadLayerImage('backdrop', e.target.files?.[0])}
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={mediaBusy !== null}
+                  onClick={() => handleFetchLayerPhoto('backdrop')}
+                  className="flex items-center gap-1 rounded border border-zinc-300 bg-white px-2 py-1 text-[10px] font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+                >
+                  {mediaBusy === 'backdrop:wiki' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Search className="h-3 w-3 text-accent" />
+                  )}
+                  Real Backdrop
+                </button>
+                <button
+                  type="button"
+                  disabled={mediaBusy !== null}
+                  onClick={() => handleGenerateLayerAiImage('backdrop')}
+                  className="flex items-center gap-1 rounded border border-zinc-300 bg-white px-2 py-1 text-[10px] font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+                >
+                  {mediaBusy === 'backdrop:cf' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Wand2 className="h-3 w-3 text-accent" />
+                  )}
+                  AI Backdrop
+                </button>
+              </div>
+
+              {scene.backdropImageDataUrl && (
+                <div className="mt-2 flex items-center gap-2.5 border-t border-zinc-100 pt-2">
+                  <img
+                    src={scene.backdropImageDataUrl}
+                    alt="Backdrop layer"
+                    className="h-10 w-16 rounded border border-zinc-200 object-cover"
+                  />
+                  <div className="flex-1">
+                    <div className="mb-0.5 flex items-center justify-between text-[10px] text-zinc-600">
+                      <span>Backdrop Strength</span>
+                      <span className="font-mono-nums">
+                        {Math.round((scene.visualData.backdropOpacity ?? 0.24) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.12}
+                      max={0.55}
+                      step={0.02}
+                      value={scene.visualData.backdropOpacity ?? 0.24}
+                      onChange={(e) =>
+                        onUpdateScene(scene.id, {
+                          visualData: { ...scene.visualData, backdropOpacity: Number(e.target.value) },
+                        })
+                      }
+                      aria-label="Backdrop strength"
+                      className="studio-slider w-full"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 2nd Comparison / Inset Foreground Photo */}
+            <div className="rounded-md border border-zinc-200/70 bg-white p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-zinc-700">
+                  2nd Scene Photo (Comparison Right / Dual Dossier / Map Inset)
+                </span>
+                {scene.secondaryImageDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateScene(scene.id, {
+                        secondaryImageDataUrl: undefined,
+                        secondaryImageCredit: undefined,
+                        secondaryImageSourceUrl: undefined,
+                      })
+                    }
+                    className="flex items-center gap-1 text-[10px] font-medium text-red-600 hover:underline"
+                  >
+                    <X className="h-3 w-3" />
+                    Remove
+                  </button>
+                )}
+              </div>
+
+              <input
+                type="text"
+                value={scene.visualData.secondaryImageQuery || ''}
+                placeholder="2nd photo keywords (e.g. Supreme Court India facade)"
+                onChange={(e) =>
+                  onUpdateScene(scene.id, {
+                    visualData: { ...scene.visualData, secondaryImageQuery: e.target.value },
+                  })
+                }
+                className="mt-1.5 w-full rounded-md border border-zinc-200 bg-panel px-2.5 py-1 text-xs text-zinc-900 outline-none focus:border-accent"
+              />
+
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                <label className="flex cursor-pointer items-center gap-1 rounded border border-zinc-300 bg-white px-2 py-1 text-[10px] font-medium text-zinc-800 hover:bg-zinc-50">
+                  <ImagePlus className="h-3 w-3 text-accent" />
+                  Upload
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => handleUploadLayerImage('secondary', e.target.files?.[0])}
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={mediaBusy !== null}
+                  onClick={() => handleFetchLayerPhoto('secondary')}
+                  className="flex items-center gap-1 rounded border border-zinc-300 bg-white px-2 py-1 text-[10px] font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+                >
+                  {mediaBusy === 'secondary:wiki' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Search className="h-3 w-3 text-accent" />
+                  )}
+                  2nd Real Photo
+                </button>
+                <button
+                  type="button"
+                  disabled={mediaBusy !== null}
+                  onClick={() => handleGenerateLayerAiImage('secondary')}
+                  className="flex items-center gap-1 rounded border border-zinc-300 bg-white px-2 py-1 text-[10px] font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50"
+                >
+                  {mediaBusy === 'secondary:cf' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Wand2 className="h-3 w-3 text-accent" />
+                  )}
+                  AI 2nd Photo
+                </button>
+              </div>
+
+              {scene.secondaryImageDataUrl && (
+                <div className="mt-2 flex items-center gap-2.5 border-t border-zinc-100 pt-2">
+                  <img
+                    src={scene.secondaryImageDataUrl}
+                    alt="2nd photo layer"
+                    className="h-10 w-16 rounded border border-zinc-200 object-cover"
+                  />
+                  <span className="truncate text-[10px] text-zinc-600">
+                    {scene.secondaryImageCredit || 'Attached as 2nd scene photo'}
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
           {scene.visualType === 'vector_sketch' && (
             <div>

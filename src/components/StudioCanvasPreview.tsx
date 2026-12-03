@@ -29,6 +29,7 @@ interface StudioCanvasPreviewProps {
   onSelectSceneIndex: (idx: number) => void;
   audioAssets: Record<string, SceneAudioAsset>;
   settings: StudioAudioSettings;
+  layoutMode?: 'default' | 'full_chat' | 'full_preview';
 }
 
 export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
@@ -37,6 +38,7 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
   onSelectSceneIndex,
   audioAssets,
   settings,
+  layoutMode = 'default',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -280,23 +282,44 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
   const currentScene = project.scenes[selectedSceneIndex];
   const currentHasAudio = Boolean(currentScene && audioAssets[currentScene.id]);
 
+  const isFullChat = layoutMode === 'full_chat';
+  const isFullPreview = layoutMode === 'full_preview';
+  const isCompactFooter = isFullChat || isFullPreview;
+
   return (
-    <div className="flex flex-col gap-3">
+    <div
+      className={
+        isCompactFooter
+          ? 'flex h-full min-h-0 flex-col bg-[#161618]'
+          : 'flex flex-col gap-3'
+      }
+    >
       {/* Main Canvas Stage */}
-      <div className="flex items-center justify-center rounded-xl border border-zinc-200/90 bg-panel-2 p-3 sm:p-4">
+      <div
+        className={
+          isCompactFooter
+            ? 'flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[#161618] p-1 sm:p-2'
+            : 'flex items-center justify-center rounded-xl border border-zinc-200/90 bg-panel-2 p-3 sm:p-4'
+        }
+      >
         <canvas
           ref={canvasRef}
-          className={`rounded-lg shadow-sm transition-all duration-200 ${
-            project.aspectRatio === '9:16'
-              ? 'h-[430px] w-auto max-w-full sm:h-[470px]'
-              : 'aspect-video w-full max-w-[780px]'
+          data-testid="studio-preview-canvas"
+          className={`transition-all duration-200 ${
+            isCompactFooter
+              ? project.aspectRatio === '9:16'
+                ? 'h-full max-h-full w-auto max-w-full rounded-md shadow-lg'
+                : 'max-h-full max-w-full w-auto aspect-video rounded-md shadow-lg'
+              : project.aspectRatio === '9:16'
+                ? 'h-[430px] w-auto max-w-full rounded-lg shadow-sm sm:h-[470px]'
+                : 'aspect-video w-full max-w-[780px] rounded-lg shadow-sm'
           }`}
         />
       </div>
 
       {/* Transport & Overlay Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200/80 bg-white px-4 py-2.5">
-        <div className="flex items-center gap-2">
+      {isCompactFooter ? (
+        <div className="flex h-11 shrink-0 items-center gap-1.5 border-t border-[var(--line)] bg-white px-2.5 sm:gap-2 sm:px-4">
           <button
             type="button"
             onClick={() => {
@@ -304,19 +327,21 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
               onSelectSceneIndex(Math.max(0, selectedSceneIndex - 1));
             }}
             disabled={selectedSceneIndex === 0}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-40"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 disabled:opacity-35"
+            aria-label="Previous scene"
             title="Previous scene"
           >
-            <SkipBack className="h-4 w-4" />
+            <SkipBack className="h-3.5 w-3.5" />
           </button>
 
           <button
             type="button"
             onClick={() => setIsPlaying((p) => !p)}
-            className="flex h-9 items-center gap-2 rounded-lg btn-action px-4 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            className="btn-action flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold whitespace-nowrap sm:px-3 sm:text-xs"
+            aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
           >
             {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-            {isPlaying ? 'Pause' : 'Play Preview'}
+            <span>{isPlaying ? 'Pause' : 'Play'}</span>
           </button>
 
           <button
@@ -326,36 +351,13 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
               onSelectSceneIndex(Math.min(project.scenes.length - 1, selectedSceneIndex + 1));
             }}
             disabled={selectedSceneIndex >= project.scenes.length - 1}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-40"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 disabled:opacity-35"
+            aria-label="Next scene"
             title="Next scene"
           >
-            <SkipForward className="h-4 w-4" />
+            <SkipForward className="h-3.5 w-3.5" />
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setIsPlaying(false);
-              setSceneProgress(0.05);
-            }}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-50"
-            title="Replay animation from start"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setMuted((m) => !m)}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-50"
-            title={muted ? 'Unmute preview' : 'Mute preview'}
-          >
-            {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-          </button>
-        </div>
-
-        {/* Scrubbable Progress Slider */}
-        <div className="flex min-w-[160px] flex-1 items-center gap-3">
           <input
             type="range"
             min={0}
@@ -366,29 +368,121 @@ export const StudioCanvasPreview: React.FC<StudioCanvasPreviewProps> = ({
               setSceneProgress(Number(e.target.value) / 100);
             }}
             aria-label="Scene animation progress"
-            className="studio-slider w-full"
+            className="studio-slider mx-1 min-w-0 flex-1"
           />
-          <span className="font-mono-nums text-xs text-zinc-500 whitespace-nowrap shrink-0">
-            {getSceneDuration(selectedSceneIndex).toFixed(1)}s · Total {Math.round(totalSec)}s
+
+          <span className="font-mono-nums shrink-0 text-[11px] text-zinc-500 whitespace-nowrap">
+            {getSceneDuration(selectedSceneIndex).toFixed(0)}s / {Math.round(totalSec)}s
+          </span>
+
+          <button
+            type="button"
+            onClick={() => setMuted((m) => !m)}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100"
+            aria-label={muted ? 'Unmute preview' : 'Mute preview'}
+            title={muted ? 'Unmute preview' : 'Mute preview'}
+          >
+            {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200/80 bg-white px-4 py-2.5">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setIsPlaying(false);
+                onSelectSceneIndex(Math.max(0, selectedSceneIndex - 1));
+              }}
+              disabled={selectedSceneIndex === 0}
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-40"
+              title="Previous scene"
+            >
+              <SkipBack className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsPlaying((p) => !p)}
+              className="flex h-9 items-center gap-2 rounded-lg btn-action px-4 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+              {isPlaying ? 'Pause' : 'Play Preview'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setIsPlaying(false);
+                onSelectSceneIndex(Math.min(project.scenes.length - 1, selectedSceneIndex + 1));
+              }}
+              disabled={selectedSceneIndex >= project.scenes.length - 1}
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-40"
+              title="Next scene"
+            >
+              <SkipForward className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setIsPlaying(false);
+                setSceneProgress(0.05);
+              }}
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-50"
+              title="Replay animation from start"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMuted((m) => !m)}
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-50"
+              title={muted ? 'Unmute preview' : 'Mute preview'}
+            >
+              {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+            </button>
+          </div>
+
+          {/* Scrubbable Progress Slider */}
+          <div className="flex min-w-[160px] flex-1 items-center gap-3">
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={Math.round(sceneProgress * 100)}
+              onChange={(e) => {
+                setIsPlaying(false);
+                setSceneProgress(Number(e.target.value) / 100);
+              }}
+              aria-label="Scene animation progress"
+              className="studio-slider w-full"
+            />
+            <span className="font-mono-nums text-xs text-zinc-500 whitespace-nowrap shrink-0">
+              {getSceneDuration(selectedSceneIndex).toFixed(1)}s · Total {Math.round(totalSec)}s
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Subtle Visual Layer Switches + Audio Readout (omitted in compact full-screen modes to maximize video height) */}
+      {!isCompactFooter && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-xs text-zinc-600">
+          <span className="text-[11px] text-zinc-400">Captions, style and shape live in the Look tab</span>
+
+          <span className="text-xs text-zinc-500">
+            Scene {selectedSceneIndex + 1} voice:{' '}
+            <strong className="font-medium text-zinc-800">
+              {currentHasAudio
+                ? audioAssets[currentScene.id].source === 'ai_tts'
+                  ? 'AI Voice Ready'
+                  : 'Your Voice Ready'
+                : 'No audio yet (silent timer)'}
+            </strong>
           </span>
         </div>
-      </div>
-
-      {/* Subtle Visual Layer Switches + Audio Readout */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-xs text-zinc-600">
-        <span className="text-[11px] text-zinc-400">Captions, style and shape live in the Look tab</span>
-
-        <span className="text-xs text-zinc-500">
-          Scene {selectedSceneIndex + 1} voice:{' '}
-          <strong className="font-medium text-zinc-800">
-            {currentHasAudio
-              ? audioAssets[currentScene.id].source === 'ai_tts'
-                ? 'AI Voice Ready'
-                : 'Your Voice Ready'
-              : 'No audio yet (silent timer)'}
-          </strong>
-        </span>
-      </div>
+      )}
     </div>
   );
 };

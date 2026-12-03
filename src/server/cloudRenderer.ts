@@ -209,8 +209,12 @@ async function preloadNodeSceneImages(
   maxTargetSide = 1440
 ): Promise<Map<string, DecodedRasterImage>> {
   const loaded = new Map<string, DecodedRasterImage>();
-  for (const sc of scenes) {
-    const src = sc.imageDataUrl;
+  const allUrls = scenes.flatMap((sc) =>
+    [sc.imageDataUrl, sc.backdropImageDataUrl, sc.secondaryImageDataUrl].filter(
+      (u): u is string => Boolean(u)
+    )
+  );
+  for (const src of allUrls) {
     if (!src || loaded.has(src)) continue;
     try {
       let buf: Buffer | null = null;
@@ -253,6 +257,75 @@ async function preloadNodeSceneImages(
     }
   }
   return loaded;
+}
+
+export async function writeBufferSafe(
+  stream: NodeJS.WritableStream & {
+    destroyed?: boolean;
+    writableEnded?: boolean;
+    writable?: boolean;
+  },
+  chunk: Uint8Array | Buffer,
+  shouldAbort: () => boolean
+): Promise<boolean> {
+  if (shouldAbort() || stream.destroyed || stream.writableEnded || stream.writable === false) {
+    return false;
+  }
+
+  return new Promise<boolean>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      stream.removeListener('drain', onDrain);
+      stream.removeListener('error', onError);
+      stream.removeListener('close', onClose);
+    };
+    const finish = (ok: boolean, err?: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve(ok);
+    };
+    const onDrain = () => finish(true);
+    const onClose = () => finish(false);
+    const onError = (err: NodeJS.ErrnoException) => {
+      if (
+        shouldAbort() ||
+        err.code === 'EPIPE' ||
+        err.code === 'ERR_STREAM_DESTROYED' ||
+        err.code === 'ERR_STREAM_WRITE_AFTER_END' ||
+        err.code === 'ECONNRESET'
+      ) {
+        finish(false);
+      } else {
+        finish(false, err);
+      }
+    };
+
+    stream.once('error', onError);
+    stream.once('close', onClose);
+
+    try {
+      const ok = stream.write(chunk);
+      if (ok) {
+        finish(true);
+      } else {
+        stream.once('drain', onDrain);
+      }
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      if (
+        shouldAbort() ||
+        e.code === 'EPIPE' ||
+        e.code === 'ERR_STREAM_DESTROYED' ||
+        e.code === 'ERR_STREAM_WRITE_AFTER_END'
+      ) {
+        finish(false);
+      } else {
+        finish(false, e);
+      }
+    }
+  });
 }
 
 export async function runCloudRenderJob(jobId: string): Promise<void> {
@@ -330,19 +403,45 @@ export async function runCloudRenderJob(jobId: string): Promise<void> {
   job.ffmpegProc = ffmpeg;
 
   let stderrTail = '';
+  let pipeExited = false;
+  let pipeErrorMessage = '';
+
+  // Attach error listeners to all child stdio streams so early exit / EPIPE never crashes Node
+  ffmpeg.stdin.on('error', (err: NodeJS.ErrnoException) => {
+    pipeExited = true;
+    if (
+      err.code !== 'EPIPE' &&
+      err.code !== 'ERR_STREAM_DESTROYED' &&
+      err.code !== 'ERR_STREAM_WRITE_AFTER_END' &&
+      err.code !== 'ECONNRESET'
+    ) {
+      pipeErrorMessage = err.message || 'FFmpeg input stream error';
+    }
+  });
+  ffmpeg.stdout.on('error', () => {
+    // ignore stdout pipe error
+  });
+  ffmpeg.stderr.on('error', () => {
+    // ignore stderr pipe error
+  });
   ffmpeg.stderr.on('data', (chunk: Buffer) => {
     stderrTail = (stderrTail + chunk.toString()).slice(-1800);
   });
 
   const ffmpegExitPromise = new Promise<void>((resolve, reject) => {
-    ffmpeg.on('error', (err) => reject(err));
+    ffmpeg.on('error', (err) => {
+      pipeExited = true;
+      reject(err);
+    });
     ffmpeg.on('close', (code) => {
+      pipeExited = true;
       if (job.status === 'cancelled') {
         reject(new Error('Export cancelled.'));
       } else if (code === 0 && fs.existsSync(job.outPath)) {
         resolve();
       } else {
-        reject(new Error(`FFmpeg failed (code ${code}): ${stderrTail.slice(-260)}`));
+        const reason = pipeErrorMessage || stderrTail.slice(-260) || `exit code ${code}`;
+        reject(new Error(`FFmpeg failed (code ${code}): ${reason}`));
       }
     });
   });
@@ -353,7 +452,7 @@ export async function runCloudRenderJob(jobId: string): Promise<void> {
 
     let activeSlotIdx = 0;
     for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
-      if ((job.status as string) === 'cancelled') break;
+      if ((job.status as string) === 'cancelled' || pipeExited) break;
 
       const tSec = frameIdx / fps;
       while (
@@ -385,9 +484,13 @@ export async function runCloudRenderJob(jobId: string): Promise<void> {
       });
 
       const rgba = canvas.data();
-      const ok = ffmpeg.stdin.write(rgba);
-      if (!ok) {
-        await new Promise<void>((resolve) => ffmpeg.stdin.once('drain', resolve));
+      const wrote = await writeBufferSafe(
+        ffmpeg.stdin,
+        rgba,
+        () => pipeExited || (job.status as string) === 'cancelled'
+      );
+      if (!wrote) {
+        break;
       }
 
       job.currentFrame = frameIdx + 1;
@@ -403,7 +506,13 @@ export async function runCloudRenderJob(jobId: string): Promise<void> {
       job.status = 'finalizing';
       job.percent = 95;
       job.updatedAt = Date.now();
-      ffmpeg.stdin.end();
+      if (!ffmpeg.stdin.destroyed && !ffmpeg.stdin.writableEnded && ffmpeg.stdin.writable && !pipeExited) {
+        try {
+          ffmpeg.stdin.end();
+        } catch {
+          // ignore stream end error when pipe closed early
+        }
+      }
       await ffmpegExitPromise;
 
       const stat = fs.statSync(job.outPath);
@@ -411,6 +520,8 @@ export async function runCloudRenderJob(jobId: string): Promise<void> {
       job.status = 'ready';
       job.percent = 100;
       job.updatedAt = Date.now();
+    } else {
+      await ffmpegExitPromise.catch(() => {});
     }
   } catch (err) {
     if ((job.status as string) !== 'cancelled') {

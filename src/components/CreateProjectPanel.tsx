@@ -1,16 +1,32 @@
 import React, { useState } from 'react';
-import { ArrowRight, BookOpen, FileText, Globe, Landmark, Loader2 } from 'lucide-react';
+import {
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  Circle,
+  FileText,
+  Globe,
+  Landmark,
+  Loader2,
+  MessageSquareText,
+} from 'lucide-react';
 import {
   AspectRatio,
+  AutoProduceOutlineScene,
   ContentNiche,
   InputMode,
+  SceneAudioAsset,
   ScriptLanguage,
   StoryboardProject,
+  StoryboardScene,
+  StudioAudioSettings,
   VideoLengthPreset,
   VisualStyle,
   VisualThemePreset,
 } from '../types/studio';
+import { decodeStreamedAudioAsset, runAutoProduceStream } from '../utils/autoProduceClient';
 import { CustomSelect, CustomSelectOption } from './CustomSelect';
+import { ScriptArchitectChat } from './ScriptArchitectChat';
 
 const VISUAL_STYLE_OPTIONS: CustomSelectOption[] = [
   { value: 'documentary', label: 'Documentary Motion (Vox / Editorial)' },
@@ -43,8 +59,13 @@ const LANGUAGE_OPTIONS: CustomSelectOption[] = [
 ];
 
 interface CreateProjectPanelProps {
-  onProjectCreated: (project: StoryboardProject) => void;
+  onProjectCreated: (
+    project: StoryboardProject,
+    predecodedAudio?: Record<string, SceneAudioAsset>
+  ) => void;
   onLoadSample: (kind: 'political' | 'study') => void;
+  onArchitectModeChange?: (active: boolean) => void;
+  audioSettings?: StudioAudioSettings;
 }
 
 const QUICK_TOPICS: { label: string; niche: ContentNiche; style: VisualStyle; topic: string }[] = [
@@ -74,9 +95,21 @@ const QUICK_TOPICS: { label: string; niche: ContentNiche; style: VisualStyle; to
   },
 ];
 
+interface StreamProgressState {
+  message: string;
+  percent: number;
+  sourcesCount: number;
+  voiceName?: string;
+  outline: AutoProduceOutlineScene[];
+  completedSceneNumbers: number[];
+  completedScenes: StoryboardScene[];
+}
+
 export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
   onProjectCreated,
   onLoadSample,
+  onArchitectModeChange,
+  audioSettings,
 }) => {
   const [mode, setMode] = useState<InputMode>('topic');
   const [inputText, setInputText] = useState('');
@@ -89,6 +122,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
   const [researchGrounding, setResearchGrounding] = useState(true);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [streamProgress, setStreamProgress] = useState<StreamProgressState | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,12 +133,25 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
 
     setLoading(true);
     setErrorMsg(null);
+    setStreamProgress({
+      message:
+        mode === 'topic' && researchGrounding
+          ? 'Researching verified news, Wikipedia & live web facts...'
+          : 'Planning scene outline and visual layers...',
+      percent: 6,
+      sourcesCount: 0,
+      outline: [],
+      completedSceneNumbers: [],
+      completedScenes: [],
+    });
+
+    const decodedAudioMap: Record<string, SceneAudioAsset> = {};
+    const audioDecodePromises: Promise<void>[] = [];
+
     try {
-      const res = await fetch('/api/storyboard/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode,
+      const completedProject = await runAutoProduceStream(
+        {
+          mode: mode === 'script' ? 'script' : 'topic',
           inputText,
           visualStyle,
           visualTheme,
@@ -113,13 +160,51 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
           language,
           niche,
           researchGrounding: mode === 'topic' ? researchGrounding : false,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to generate storyboard.');
-      }
-      onProjectCreated(data as StoryboardProject);
+        },
+        (ev) => {
+          if (ev.type === 'status') {
+            setStreamProgress((prev) =>
+              prev ? { ...prev, message: ev.message, percent: ev.percent } : prev
+            );
+          } else if (ev.type === 'research_complete') {
+            setStreamProgress((prev) =>
+              prev ? { ...prev, sourcesCount: ev.sources.length } : prev
+            );
+          } else if (ev.type === 'outline_complete') {
+            setStreamProgress((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    outline: ev.outlineScenes,
+                    voiceName: ev.projectShell.recommendedVoice,
+                  }
+                : prev
+            );
+          } else if (ev.type === 'scene_complete') {
+            const sc = ev.scene;
+            if (ev.audio) {
+              const p = decodeStreamedAudioAsset(sc, ev.audio, audioSettings).then((asset) => {
+                if (asset) decodedAudioMap[sc.id] = asset;
+              });
+              audioDecodePromises.push(p);
+            }
+            setStreamProgress((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    percent: ev.percent,
+                    message: `Scene ${ev.sceneIndex + 1}/${ev.totalScenes} ready: ${sc.chapterTitle}`,
+                    completedSceneNumbers: [...prev.completedSceneNumbers, sc.sceneNumber],
+                    completedScenes: [...prev.completedScenes, sc],
+                  }
+                : prev
+            );
+          }
+        }
+      );
+
+      await Promise.allSettled(audioDecodePromises);
+      onProjectCreated(completedProject, decodedAudioMap);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Something went wrong.');
     } finally {
@@ -127,19 +212,52 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
     }
   };
 
+  if (mode === 'architect') {
+    return (
+      <ScriptArchitectChat
+        niche={niche}
+        visualStyle={visualStyle}
+        visualTheme={visualTheme}
+        aspectRatio={aspectRatio}
+        targetLength={targetLength}
+        language={language}
+        audioSettings={audioSettings}
+        onChangeNiche={setNiche}
+        onChangeVisualStyle={setVisualStyle}
+        onChangeVisualTheme={setVisualTheme}
+        onChangeAspectRatio={(r) => {
+          setAspectRatio(r);
+          if (r === '9:16') setTargetLength('short');
+        }}
+        onChangeTargetLength={setTargetLength}
+        onChangeLanguage={setLanguage}
+        isFullScreen
+        onExitFullScreen={() => {
+          setMode('topic');
+          onArchitectModeChange?.(false);
+        }}
+        onProjectCreated={(built, predecodedAudio) => {
+          setMode('topic');
+          onArchitectModeChange?.(false);
+          onProjectCreated(built, predecodedAudio);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="mx-auto max-w-4xl">
       <div className="mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-zinc-200/80 pb-6">
         <div>
           <p className="text-xs font-medium tracking-wide text-accent">
-            Storyboard & Visual Planner
+            Autonomous Video Producer &amp; Visual Planner
           </p>
           <h1 className="font-editorial mt-1.5 text-3xl font-semibold tracking-tight text-zinc-900 sm:text-4xl">
             Turn a topic or script into animated scenes.
           </h1>
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-zinc-600">
-            Generate balanced, source-cited scenes in Documentary Motion style for political
-            explainers or 3-ink Whiteboard 2.0 style for study lessons.
+            Researches verified facts, picks a suited voice, and builds every scene sequentially with
+            deep scripts, backdrop layers, maps, and dual editorial photos.
           </p>
         </div>
 
@@ -161,13 +279,10 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
         </div>
       </div>
 
-      <form
-        onSubmit={handleSubmit}
-        className="rounded-2xl border border-zinc-200/90 bg-white p-6 shadow-xs sm:p-8"
-      >
+      <div className="rounded-2xl border border-zinc-200/90 bg-white p-6 shadow-xs sm:p-8">
         {/* Mode Switch */}
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex w-full items-center gap-1 rounded-lg bg-panel-2 p-1 sm:w-auto">
+          <div className="flex w-full flex-wrap items-center gap-1 rounded-lg bg-panel-2 p-1 sm:w-auto">
             <button
               type="button"
               onClick={() => setMode('topic')}
@@ -176,7 +291,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
               }`}
             >
               <BookOpen className="h-3.5 w-3.5 shrink-0" />
-              Auto-Write from Topic
+              Auto-Produce from Topic
             </button>
             <button
               type="button"
@@ -188,70 +303,78 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
               <FileText className="h-3.5 w-3.5 shrink-0" />
               Paste My Own Script
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('architect');
+                onArchitectModeChange?.(true);
+              }}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:text-zinc-900 whitespace-nowrap sm:flex-initial sm:px-3.5"
+            >
+              <MessageSquareText className="h-3.5 w-3.5 shrink-0 text-accent" />
+              AI Script &amp; Scene Chat
+            </button>
           </div>
 
           <span className="text-xs text-zinc-500">
             {mode === 'topic'
-              ? 'AI writes hook + scenes'
-              : 'Keeps your exact words, builds matching visuals'}
+              ? 'Researches + produces scene-by-scene with voices'
+              : 'Keeps your exact words, builds visuals & voices'}
           </span>
         </div>
 
-        {/* Text Area */}
-        <textarea
-          rows={mode === 'script' ? 7 : 3}
-          value={inputText}
-          onChange={(e) => setInputText(e.target.value)}
-          placeholder={
-            mode === 'topic'
-              ? 'Example: Delimitation Commission 2026 in India — why Lok Sabha seats might change...'
-              : 'Paste your full Hindi, Hinglish, or English YouTube script here...'
-          }
-          className="w-full rounded-xl border border-zinc-200 bg-panel p-4 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 outline-none focus:border-accent"
-        />
+        <form id="storyboard-create-form" onSubmit={handleSubmit}>
+          <textarea
+            rows={mode === 'script' ? 7 : 3}
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            placeholder={
+              mode === 'topic'
+                ? 'Example: Delimitation Commission 2026 in India — why Lok Sabha seats might change...'
+                : 'Paste your full Hindi, Hinglish, or English YouTube script here...'
+            }
+            className="w-full rounded-xl border border-zinc-200 bg-panel p-4 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 outline-none focus:border-accent"
+          />
 
-        {/* Quick Topic Prompts + Live Research Toggle */}
-        {mode === 'topic' && (
-          <div className="mt-3 space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-zinc-500">Quick ideas:</span>
-              {QUICK_TOPICS.map((item) => (
-                <button
-                  key={item.label}
-                  type="button"
-                  onClick={() => {
-                    setInputText(item.topic);
-                    setNiche(item.niche);
-                    setVisualStyle(item.style);
-                  }}
-                  className="max-w-full rounded-md border border-zinc-200/80 bg-panel px-2.5 py-1 text-left text-xs text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-panel-2"
-                >
-                  {item.label}
-                </button>
-              ))}
+          {mode === 'topic' && (
+            <div className="mt-3 space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-zinc-500">Quick ideas:</span>
+                {QUICK_TOPICS.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => {
+                      setInputText(item.topic);
+                      setNiche(item.niche);
+                      setVisualStyle(item.style);
+                    }}
+                    className="max-w-full rounded-md border border-zinc-200/80 bg-panel px-2.5 py-1 text-left text-xs text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-panel-2"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-200/80 bg-panel px-3 py-1.5 text-xs text-zinc-700 hover:border-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={researchGrounding}
+                  onChange={(e) => setResearchGrounding(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded accent-[var(--accent)]"
+                />
+                <Globe className="h-3.5 w-3.5 text-accent" />
+                <span className="font-medium">Live News, Tavily &amp; Wikipedia Grounding</span>
+                <span className="text-zinc-500">(verified facts before scene-by-scene scripting)</span>
+              </label>
             </div>
-
-            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-200/80 bg-panel px-3 py-1.5 text-xs text-zinc-700 hover:border-zinc-300">
-              <input
-                type="checkbox"
-                checked={researchGrounding}
-                onChange={(e) => setResearchGrounding(e.target.checked)}
-                className="h-3.5 w-3.5 rounded accent-[var(--accent)]"
-              />
-              <Globe className="h-3.5 w-3.5 text-accent" />
-              <span className="font-medium">Live News & Wikipedia Grounding</span>
-              <span className="text-zinc-500">(latest facts & citations before scripting)</span>
-            </label>
-          </div>
-        )}
+          )}
+        </form>
 
         {/* Configuration Grid */}
         <div className="mt-6 grid grid-cols-1 gap-4 border-t border-zinc-200/70 pt-6 sm:grid-cols-2 lg:grid-cols-3">
-          {/* Niche */}
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-zinc-700">
-              Channel Niche
-            </label>
+            <label className="mb-1.5 block text-xs font-medium text-zinc-700">Channel Niche</label>
             <div className="grid grid-cols-2 gap-1 rounded-lg bg-panel-2 p-1">
               <button
                 type="button"
@@ -282,11 +405,8 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             </div>
           </div>
 
-          {/* Visual Theme */}
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-zinc-700">
-              Visual Engine
-            </label>
+            <label className="mb-1.5 block text-xs font-medium text-zinc-700">Visual Engine</label>
             <CustomSelect
               value={visualStyle}
               onChange={(val) => setVisualStyle(val as VisualStyle)}
@@ -295,11 +415,8 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             />
           </div>
 
-          {/* Format & Aspect */}
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-zinc-700">
-              Video Format
-            </label>
+            <label className="mb-1.5 block text-xs font-medium text-zinc-700">Video Format</label>
             <CustomSelect
               value={aspectRatio}
               onChange={(val) => {
@@ -312,11 +429,8 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             />
           </div>
 
-          {/* Target Length */}
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-zinc-700">
-              Target Video Length
-            </label>
+            <label className="mb-1.5 block text-xs font-medium text-zinc-700">Target Video Length</label>
             <CustomSelect
               value={targetLength}
               onChange={(val) => setTargetLength(val as VideoLengthPreset)}
@@ -325,11 +439,8 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             />
           </div>
 
-          {/* Narration Language */}
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-zinc-700">
-              Voiceover Language
-            </label>
+            <label className="mb-1.5 block text-xs font-medium text-zinc-700">Voiceover Language</label>
             <CustomSelect
               value={language}
               onChange={(val) => setLanguage(val as ScriptLanguage)}
@@ -338,11 +449,8 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             />
           </div>
 
-          {/* Color Palette (Anti-Repetition) */}
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-zinc-700">
-              Color Palette
-            </label>
+            <label className="mb-1.5 block text-xs font-medium text-zinc-700">Color Palette</label>
             <CustomSelect
               value={visualTheme}
               onChange={(val) => setVisualTheme(val as 'auto' | VisualThemePreset)}
@@ -351,21 +459,21 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             />
           </div>
 
-          {/* Submit */}
           <div className="flex items-end sm:col-span-2 lg:col-span-3">
             <button
               type="submit"
+              form="storyboard-create-form"
               disabled={loading}
               className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               {loading ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Building Storyboard...
+                  Producing Scene-by-Scene...
                 </>
               ) : (
                 <>
-                  Generate Storyboard
+                  Auto-Produce Video
                   <ArrowRight className="h-4 w-4" />
                 </>
               )}
@@ -373,15 +481,72 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
           </div>
         </div>
 
-        {loading && (
-          <p className="mt-4 flex items-center gap-2 rounded-lg border border-zinc-200/80 bg-panel px-4 py-2.5 text-xs text-zinc-600">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent shrink-0" />
-            <span>
-              {mode === 'topic' && researchGrounding
-                ? 'Researching latest news, Wikipedia & web facts, then writing full deep scenes (~15–30s)...'
-                : 'Structuring full scenes, bullet points & visual layouts (~15–25s)...'}
-            </span>
-          </p>
+        {/* Live Sequential Scene-by-Scene Production Progress */}
+        {loading && streamProgress && (
+          <div
+            data-testid="auto-produce-progress"
+            className="mt-4 rounded-xl border border-zinc-200/90 bg-panel p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 font-semibold text-zinc-900">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-accent shrink-0" />
+                <span>{streamProgress.message}</span>
+              </div>
+              <span className="font-mono-nums font-semibold text-accent">
+                {Math.min(100, Math.max(0, Math.round(streamProgress.percent)))}%
+              </span>
+            </div>
+
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-zinc-200">
+              <div
+                className="h-full rounded-full bg-accent transition-all duration-300"
+                style={{ width: `${Math.min(100, Math.max(4, streamProgress.percent))}%` }}
+              />
+            </div>
+
+            {(streamProgress.sourcesCount > 0 || streamProgress.voiceName) && (
+              <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-zinc-600">
+                {streamProgress.sourcesCount > 0 && (
+                  <span>{streamProgress.sourcesCount} verified web/news sources</span>
+                )}
+                {streamProgress.voiceName && (
+                  <span>Suited Voice: {streamProgress.voiceName.replace('Neural', '')}</span>
+                )}
+              </div>
+            )}
+
+            {streamProgress.outline.length > 0 && (
+              <div className="mt-3 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {streamProgress.outline.map((item) => {
+                  const done = streamProgress.completedSceneNumbers.includes(item.sceneNumber);
+                  return (
+                    <div
+                      key={item.sceneNumber}
+                      className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                        done
+                          ? 'border-emerald-200 bg-white text-zinc-900'
+                          : 'border-zinc-200/70 bg-white/50 text-zinc-500'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5 truncate">
+                        {done ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                        ) : (
+                          <Circle className="h-3.5 w-3.5 shrink-0 text-zinc-300" />
+                        )}
+                        <span className="truncate">
+                          {item.sceneNumber}. {item.chapterTitle}
+                        </span>
+                      </span>
+                      <span className="font-mono-nums shrink-0 text-[10px] text-zinc-500">
+                        {item.visualType}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
 
         {errorMsg && (
@@ -389,6 +554,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             <span className="font-medium">{errorMsg}</span>
             <button
               type="submit"
+              form="storyboard-create-form"
               disabled={loading}
               className="rounded-md border border-red-300 bg-white px-3 py-1 font-semibold text-red-700 hover:bg-red-50 whitespace-nowrap shrink-0"
             >
@@ -396,7 +562,7 @@ export const CreateProjectPanel: React.FC<CreateProjectPanelProps> = ({
             </button>
           </div>
         )}
-      </form>
+      </div>
     </div>
   );
 };
